@@ -200,10 +200,23 @@ async function main() {
       console.log(`${wf.name} => ${id} (draft, not activated)`);
       continue;
     }
-    // deactivate first (idempotent), then activate the draft version
-    await api('POST', `/workflows/${id}/deactivate`, {});
-    const act = await api('POST', `/workflows/${id}/activate`, { versionId });
-    const av = act.json?.data?.activeVersionId;
+    // deactivate first (idempotent), then activate the draft version.
+    // Some n8n versions do not return versionId from PATCH; activate the current
+    // draft instead of sending `versionId: undefined` (which silently fails).
+    const deact = await api('POST', `/workflows/${id}/deactivate`, {});
+    let vId = versionId;
+    if (!vId) {
+      const cur = await api('GET', `/workflows/${id}`);
+      vId = cur.json?.data?.versionId;
+    }
+    const act = await api('POST', `/workflows/${id}/activate`, vId ? { versionId: vId } : {});
+    if (act.status !== 200) {
+      throw new Error(
+        `activate ${wf.name} failed: ${act.status} ${JSON.stringify(act.json).slice(0, 300)}` +
+        (deact.status >= 400 ? ` (deactivate ${deact.status})` : ''),
+      );
+    }
+    const av = act.json?.data?.activeVersionId ?? act.json?.data?.versionId ?? '(no versionId returned)';
     console.log(`${wf.name} => ${id} activeVersion=${av}`);
   }
 }
