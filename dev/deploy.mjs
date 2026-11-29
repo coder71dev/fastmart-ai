@@ -155,31 +155,48 @@ function reconcileGroups(wf, existingId) {
 }
 const sqlStr = (s) => "'" + String(s == null ? '' : s).replace(/'/g, "''") + "'";
 
-// n8n can keep a workflow row whose version/share data is corrupt: PATCH says
-// "no permission" and activate says "Version not found" even though the row is
-// the owner's. The repo is the source of truth, so rename the broken row out of
-// the way and create a fresh workflow with the same name/body.
-function orphanWorkflow(id, name) {
-  const byId = psql(
-    `UPDATE workflow_entity SET name = name || ' (orphaned ' || to_char(now(),'YYYY-MM-DD') || ')' ` +
-    `WHERE id = ${sqlStr(id)} AND name NOT LIKE '% (orphaned %' RETURNING id;`,
-  );
-  if (byId) return byId;
-  return psql(
-    `UPDATE workflow_entity SET name = name || ' (orphaned ' || to_char(now(),'YYYY-MM-DD') || ')' ` +
-    `WHERE name = ${sqlStr(name)} AND name NOT LIKE '% (orphaned %' RETURNING id;`,
-  );
+// n8n can keep workflow rows whose version/share data is corrupt: PATCH says
+// "no permission" and activate says "Version not found". Worse, a half-created
+// new row can share the name while an old orphan keeps the webhook path, so a
+// 409 conflict appears. The repo is the source of truth: find EVERY row with
+// this name (or "name (orphaned…") and clear them before creating a fresh one.
+function candidateIds(name) {
+  try {
+    return psql(
+      `SELECT id FROM workflow_entity WHERE name = ${sqlStr(name)} OR name LIKE ${sqlStr(name + ' (orphaned%')};`,
+    ).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  } catch (e) { return []; }
+}
+
+async function clearWorkflow(id) {
+  await api('POST', `/workflows/${id}/deactivate`, {});
+  const del = await api('DELETE', `/workflows/${id}`);
+  if (del.status >= 400) {
+    // REST could not delete it either (same corruption). Free the webhook path
+    // and stop the row from re-activating.
+    try { psql(`DELETE FROM webhook_entity WHERE "workflowId" = ${sqlStr(id)};`); }
+    catch (e) { console.log('  WARN: webhook row cleanup failed: ' + e.message); }
+    try { psql(`UPDATE workflow_entity SET active = false WHERE id = ${sqlStr(id)};`); }
+    catch (e) { console.log('  WARN: active flag cleanup failed: ' + e.message); }
+  }
+  return del.status;
+}
+
+async function activateWorkflow(id, versionId) {
+  let vId = versionId;
+  if (!vId) {
+    const cur = await api('GET', `/workflows/${id}`);
+    vId = cur.json?.data?.versionId;
+  }
+  return api('POST', `/workflows/${id}/activate`, vId ? { versionId: vId } : {});
 }
 
 async function recreateWorkflow(wf, oldId, noActivate) {
-  console.log(`  recreating ${wf.name} (old id ${oldId})...`);
-  if (oldId) {
-    const de = await api('POST', `/workflows/${oldId}/deactivate`, {});
-    if (de.status >= 400) await api('POST', `/workflows/${oldId}/unpublish`, {});
-  }
-  const renamed = orphanWorkflow(oldId, wf.name);
-  if (renamed) console.log(`  orphaned old workflow id ${renamed}`);
-  else console.log('  WARN: could not rename the old row; a duplicate name may remain');
+  const ids = candidateIds(wf.name);
+  if (oldId && !ids.includes(String(oldId))) ids.push(String(oldId));
+  console.log(`  recreating ${wf.name} (cleaning ${ids.length} row(s): ${ids.join(', ') || 'none'})`);
+  for (const id of ids) console.log(`  cleared ${id} (${await clearWorkflow(id)})`);
+
   const { status, json } = await api('POST', '/workflows', wf);
   if (status !== 200) throw new Error(`recreate ${wf.name} failed: ${status} ${JSON.stringify(json).slice(0, 300)}`);
   const newId = json.data.id;
@@ -188,9 +205,17 @@ async function recreateWorkflow(wf, oldId, noActivate) {
     console.log(`${wf.name} => ${newId} (recreated draft, not activated)`);
     return;
   }
-  const act = await api('POST', `/workflows/${newId}/activate`, versionId ? { versionId } : {});
+  let act = await activateWorkflow(newId, versionId);
+  if (act.status === 409) {
+    // A stale active row still owns the webhook path; clear the candidates again.
+    for (const id of ids) await clearWorkflow(id);
+    act = await activateWorkflow(newId, versionId);
+  }
   if (act.status !== 200) {
-    throw new Error(`recreate ${wf.name}: activation failed ${act.status} ${JSON.stringify(act.json).slice(0, 300)}`);
+    throw new Error(
+      `recreate ${wf.name}: activation failed ${act.status} ${JSON.stringify(act.json).slice(0, 300)}. ` +
+      'If it is a webhook conflict, run: docker compose restart n8n — then rerun node dev/sync.mjs',
+    );
   }
   const av = act.json?.data?.activeVersionId ?? act.json?.data?.versionId ?? '(no versionId returned)';
   console.log(`${wf.name} => ${newId} activeVersion=${av} (recreated)`);
@@ -270,7 +295,7 @@ async function main() {
       vId = cur.json?.data?.versionId;
     }
     const act = await api('POST', `/workflows/${id}/activate`, vId ? { versionId: vId } : {});
-    if (act.status !== 200 && found && process.env.NO_RECREATE !== '1' && /version not found|permission/i.test(JSON.stringify(act.json))) {
+    if (act.status !== 200 && process.env.NO_RECREATE !== '1' && (act.status === 409 || /version not found|permission/i.test(JSON.stringify(act.json)))) {
       await recreateWorkflow(wf, id, false);
       continue;
     }
