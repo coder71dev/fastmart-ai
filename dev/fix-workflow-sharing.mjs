@@ -10,9 +10,9 @@
 //   node dev/fix-workflow-sharing.mjs --names specialist-cart --dry-run
 //   node dev/fix-workflow-sharing.mjs --names specialist-cart,tool-search-products,tool-read-cart
 //
-// This DELETES existing shares for the named workflows and makes the owner's
-// personal project the owner. Use it only for internal workflows (agent tools /
-// specialists); other users' shares are intentionally not preserved.
+// Updates the existing share in place (or inserts one if none exists). It does
+// NOT delete rows: deleting the last share can trip n8n's referential checks.
+// Use it only for internal workflows (agent tools / specialists).
 import { spawnSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
@@ -37,7 +37,15 @@ try {
   if (!owner) throw new Error('could not find the n8n global owner');
   const ownerProject = psql(`SELECT p.id FROM project p JOIN project_relation pr ON pr."projectId"=p.id WHERE pr."userId"=${q(owner)} AND p.type='personal' LIMIT 1;`);
   if (!ownerProject) throw new Error('owner has no personal project; inspect the project/project_relation tables');
-  console.log(`owner=${owner} personalProject=${ownerProject}${DRY ? ' (dry run)' : ''}`);
+  const ownerRelation = psql(`SELECT coalesce(role,'') FROM project_relation WHERE "projectId"=${q(ownerProject)} AND "userId"=${q(owner)} LIMIT 1;`);
+  console.log(`owner=${owner} personalProject=${ownerProject} relationRole=${ownerRelation || '(none)'}${DRY ? ' (dry run)' : ''}`);
+  if (ownerRelation && ownerRelation !== 'project:personalOwner') {
+    console.log(`  owner project relation is "${ownerRelation}", expected "project:personalOwner"`);
+    if (!DRY) {
+      psql(`UPDATE project_relation SET role='project:personalOwner' WHERE "projectId"=${q(ownerProject)} AND "userId"=${q(owner)};`);
+      console.log('  updated owner project relation to project:personalOwner');
+    }
+  }
 
   const columns = psql(`SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='shared_workflow';`)
     .split(/\r?\n/).filter(Boolean);
@@ -61,14 +69,25 @@ try {
     }
     if (DRY) continue;
 
-    const cols = ['"workflowId"', '"projectId"', 'role'];
-    const vals = [q(id), q(ownerProject), q('workflow:owner')];
-    if (hasCreated) { cols.push('"createdAt"'); vals.push('now()'); }
-    if (hasUpdated) { cols.push('"updatedAt"'); vals.push('now()'); }
-    psql(`BEGIN;
-      DELETE FROM shared_workflow WHERE "workflowId" = ${q(id)};
-      INSERT INTO shared_workflow (${cols.join(',')}) VALUES (${vals.join(',')});
-    COMMIT;`);
+    // UPDATE-only: deleting the last shared_workflow row can trip n8n's
+    // referential/trigger checks (seen live: FK says workflow_entity row is
+    // missing until the transaction rolls back). Never delete shares here.
+    const existing = psql(`SELECT coalesce("projectId",''), coalesce(role,'') FROM shared_workflow WHERE "workflowId"=${q(id)};`)
+      .split(/\r?\n/).filter(Boolean);
+    const ownerRow = existing.some((r) => r.split('\t')[0] === ownerProject);
+
+    if (ownerRow) {
+      psql(`UPDATE shared_workflow SET role='workflow:owner'${hasUpdated ? ', "updatedAt"=now()' : ''} WHERE "workflowId"=${q(id)} AND "projectId"=${q(ownerProject)};`);
+    } else if (existing.length) {
+      const [oldProject] = existing[0].split('\t');
+      psql(`UPDATE shared_workflow SET "projectId"=${q(ownerProject)}, role='workflow:owner'${hasUpdated ? ', "updatedAt"=now()' : ''} WHERE "workflowId"=${q(id)} AND "projectId"=${q(oldProject)};`);
+    } else {
+      const cols = ['"workflowId"', '"projectId"', 'role'];
+      const vals = [q(id), q(ownerProject), q('workflow:owner')];
+      if (hasCreated) { cols.push('"createdAt"'); vals.push('now()'); }
+      if (hasUpdated) { cols.push('"updatedAt"'); vals.push('now()'); }
+      psql(`INSERT INTO shared_workflow (${cols.join(',')}) VALUES (${vals.join(',')});`);
+    }
 
     const after = psql(`SELECT coalesce(sw."projectId",''), coalesce(p.name,''), coalesce(p.type,''), coalesce(sw.role,'') FROM shared_workflow sw LEFT JOIN project p ON p.id=sw."projectId" WHERE sw."workflowId"=${q(id)};`)
       .split(/\r?\n/).filter(Boolean)[0] || '';
