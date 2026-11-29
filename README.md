@@ -249,6 +249,16 @@ node dev/eval-harness.mjs --group catalog   # end-to-end webhook cases
 > The Postgres image swap is same-major and data-dir compatible, but take a `pg_dump` backup
 > first (see the deploy runbook above). `--reset` drops only the catalog tables.
 
+If `sync.mjs` stops with `404 "You do not have permission to update this workflow"` (seen for
+`specialist-cart`), the workflow's n8n sharing row is attached to the wrong project. Inspect
+and reassign it to the owner's personal project:
+
+```bash
+node dev/fix-workflow-sharing.mjs --names specialist-cart --dry-run
+node dev/fix-workflow-sharing.mjs --names specialist-cart
+node dev/sync.mjs
+```
+
 ---
 
 ## What's in here

@@ -1,0 +1,83 @@
+// fix-workflow-sharing.mjs — reassign a workflow to the n8n owner's personal
+// project when sync.mjs reports:
+//   404 "You do not have permission to update this workflow. Ask the owner to share it with you."
+//
+// n8n tracks workflow ownership in shared_workflow. A workflow can end up shared
+// to a different project/user (or with no row at all), which makes the global
+// owner unable to PATCH/activate it even though the workflow still appears in
+// lists and runs.
+//
+//   node dev/fix-workflow-sharing.mjs --names specialist-cart --dry-run
+//   node dev/fix-workflow-sharing.mjs --names specialist-cart,tool-search-products,tool-read-cart
+//
+// This DELETES existing shares for the named workflows and makes the owner's
+// personal project the owner. Use it only for internal workflows (agent tools /
+// specialists); other users' shares are intentionally not preserved.
+import { spawnSync } from 'node:child_process';
+
+const args = process.argv.slice(2);
+const flag = (n) => args.includes(n);
+const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 && args[i + 1] ? args[i + 1] : d; };
+const CONTAINER = opt('--container', process.env.PG_CONTAINER || 'fastmart-n8n-postgres');
+const DB = opt('--db', process.env.PG_DATABASE || 'fastmart_n8n');
+const USER = opt('--user', process.env.PG_USER || 'n8n');
+const NAMES = opt('--names', 'specialist-cart').split(',').map((s) => s.trim()).filter(Boolean);
+const DRY = flag('--dry-run');
+
+function psql(sql) {
+  const r = spawnSync('docker', ['exec', '-i', CONTAINER, 'psql', '-U', USER, '-d', DB, '-t', '-A', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c', sql], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error((r.stderr || r.stdout || 'psql failed').trim());
+  return (r.stdout || '').trim();
+}
+const q = (s) => "'" + String(s == null ? '' : s).replace(/'/g, "''") + "'";
+
+try {
+  if (!NAMES.length) throw new Error('no workflow names given');
+  const owner = opt('--owner', psql(`SELECT id FROM "user" WHERE "roleSlug"='global:owner' LIMIT 1;`));
+  if (!owner) throw new Error('could not find the n8n global owner');
+  const ownerProject = psql(`SELECT p.id FROM project p JOIN project_relation pr ON pr."projectId"=p.id WHERE pr."userId"=${q(owner)} AND p.type='personal' LIMIT 1;`);
+  if (!ownerProject) throw new Error('owner has no personal project; inspect the project/project_relation tables');
+  console.log(`owner=${owner} personalProject=${ownerProject}${DRY ? ' (dry run)' : ''}`);
+
+  const columns = psql(`SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='shared_workflow';`)
+    .split(/\r?\n/).filter(Boolean);
+  const hasCreated = columns.includes('createdAt');
+  const hasUpdated = columns.includes('updatedAt');
+
+  for (const name of NAMES) {
+    const rows = psql(`
+      SELECT w.id, w.name, coalesce(sw."projectId",''), coalesce(p.name,''), coalesce(p.type,''), coalesce(sw.role,'')
+      FROM workflow_entity w
+      LEFT JOIN shared_workflow sw ON sw."workflowId" = w.id
+      LEFT JOIN project p ON p.id = sw."projectId"
+      WHERE w.name = ${q(name)};`).split(/\r?\n/).filter(Boolean);
+    if (!rows.length) { console.log(`\n${name}: NOT FOUND`); continue; }
+
+    const [id, wname] = rows[0].split('\t');
+    console.log(`\n${wname} (${id})`);
+    for (const row of rows) {
+      const [, , pid, pname, ptype, role] = row.split('\t');
+      console.log(`  before: project=${pid || '(none)'} ${pname || ''} type=${ptype || '-'} role=${role || '-'}`);
+    }
+    if (DRY) continue;
+
+    const cols = ['"workflowId"', '"projectId"', 'role'];
+    const vals = [q(id), q(ownerProject), q('workflow:owner')];
+    if (hasCreated) { cols.push('"createdAt"'); vals.push('now()'); }
+    if (hasUpdated) { cols.push('"updatedAt"'); vals.push('now()'); }
+    psql(`BEGIN;
+      DELETE FROM shared_workflow WHERE "workflowId" = ${q(id)};
+      INSERT INTO shared_workflow (${cols.join(',')}) VALUES (${vals.join(',')});
+    COMMIT;`);
+
+    const after = psql(`SELECT coalesce(sw."projectId",''), coalesce(p.name,''), coalesce(p.type,''), coalesce(sw.role,'') FROM shared_workflow sw LEFT JOIN project p ON p.id=sw."projectId" WHERE sw."workflowId"=${q(id)};`)
+      .split(/\r?\n/).filter(Boolean)[0] || '';
+    const [pid, pname, ptype, role] = after.split('\t');
+    console.log(`  after:  project=${pid} ${pname} type=${ptype} role=${role}`);
+  }
+
+  if (!DRY) console.log('\nDone. Re-run: node dev/sync.mjs');
+} catch (e) {
+  console.error('ERR', e.message);
+  process.exit(1);
+}
