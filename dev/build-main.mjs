@@ -310,6 +310,8 @@ if (actionLine) parts.push(actionLine);
 // judgement, which got Banglish wrong live on 2026-10-29.
 if (looksBengali(msgRaw)) {
   parts.push('CUSTOMER LANGUAGE: Bengali. Write your ENTIRE reply in Bengali script (বাংলা) - not English and not romanized Banglish - even when a specialist answered in English. When you call a specialist, end its task with "(reply in Bengali)". Write the META_SUGGESTIONS chips in Bengali too.');
+} else {
+  parts.push('CUSTOMER LANGUAGE: English. Write your ENTIRE reply in English, even when a specialist result or product description is in Bengali. Do not paste Bengali text.');
 }
 
 const ctx ='CURRENT SHOPPING CONTEXT (authoritative - trust this over conversation history):\\n' + parts.join('\\n');
