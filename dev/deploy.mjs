@@ -232,7 +232,14 @@ async function main() {
   for (const f of files) {
     const wf = JSON.parse(fs.readFileSync(f, 'utf8'));
     delete wf.id;
-    const found = existing.find((e) => e.name === wf.name);
+    // Duplicate names exist after a self-heal. Resolve the canonical row from
+    // the DB (active first, newest build) instead of trusting list order, or
+    // every sync keeps patching the old one while the orchestrator uses the new.
+    const canonical = (() => {
+      try { return psql(`SELECT id FROM workflow_entity WHERE name = ${sqlStr(wf.name)} ORDER BY active DESC, "createdAt" DESC LIMIT 1;`); }
+      catch (e) { return ''; }
+    })();
+    const found = existing.find((e) => canonical && e.id === canonical) || existing.find((e) => e.name === wf.name);
     // A rename would otherwise CREATE a duplicate under the new name while every
     // workflow pointing at this one keeps the OLD id — the failure is invisible
     // until the agent's tool call 500s. Match is by name, so a name change has
