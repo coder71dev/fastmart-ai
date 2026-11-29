@@ -1069,33 +1069,11 @@ const productDiscovery = specialistWorkflow('specialist-product-discovery', P.PR
         description: P.TOOL.searchCatalog,
         source: 'database',
         workflowId: { value: CATALOG_SEARCH_TOOL_ID },
-        // Without an explicit mapping n8n drops the tool arguments and the
-        // sub-workflow falls back to "popular products" (verified live
-        // 2026-11-29: every search returned the same cosmetics). Map every
-        // field the tool workflow's Parse Request understands.
-        workflowInputs: {
-          mappingMode: 'defineBelow',
-          value: {
-            query: "={{ $fromAI('query', 'The customer need in their own words (Bangla, Banglish or English).', 'string') }}",
-            action: "={{ $fromAI('action', 'search (default), similar, shades or facets.', 'string') }}",
-            attributes: "={{ $fromAI('attributes', 'Admin-defined field filters, e.g. {\"skin_type\":[\"Sensitive\"]}. Any custom field key works.', 'json') }}",
-            must_not: "={{ $fromAI('must_not', 'Ingredients or terms to exclude, e.g. [\"fragrance\"].', 'json') }}",
-            category: "={{ $fromAI('category', 'Category name when the customer names one.', 'string') }}",
-            brand: "={{ $fromAI('brand', 'Brand name when the customer names one.', 'string') }}",
-            color: "={{ $fromAI('color', 'Color or shade word for shade matching.', 'string') }}",
-            size: "={{ $fromAI('size', 'Exact size, e.g. 50ml.', 'string') }}",
-            min_price: "={{ $fromAI('min_price', 'Minimum price in BDT.', 'number') }}",
-            max_price: "={{ $fromAI('max_price', 'Maximum price in BDT.', 'number') }}",
-            in_stock_only: "={{ $fromAI('in_stock_only', 'Only in-stock products (default true).', 'boolean') }}",
-            sort: "={{ $fromAI('sort', 'relevance|price_asc|price_desc|rating|popularity|newest|discount|value|deal.', 'string') }}",
-            limit: "={{ $fromAI('limit', 'Maximum results, 1-20 (default 6).', 'number') }}",
-            product_id: "={{ $fromAI('product_id', 'Product id for similar/shades actions.', 'number') }}",
-            barcode: "={{ $fromAI('barcode', 'Barcode to look up.', 'string') }}",
-            spf: "={{ $fromAI('spf', 'Minimum SPF number.', 'number') }}",
-            pa_level: "={{ $fromAI('pa_level', 'PA level, e.g. 4 for PA++++.', 'string') }}",
-            profile: "={{ $fromAI('profile', 'Customer profile: skin, concern, budget.', 'json') }}",
-          },
-        },
+        // This n8n version drops every argument from a multi-parameter
+        // toolWorkflow call. Keep the tool to ONE string argument (`input`
+        // holding a JSON object), the same shape the keyword tool uses; the
+        // sub-workflow's Parse Request already parses a JSON string.
+        workflowInputs: { mappingMode: 'defineBelow', value: null },
       },
     },
     {

@@ -115,7 +115,10 @@ function ownerId() {
 }
 
 function workflowIdsByName() {
-  const out = psql('SELECT id, name FROM workflow_entity;');
+  // Duplicate names are common after a self-heal/recreate. Pick the canonical
+  // row: active first, then the newest build. Without this the orchestrator
+  // kept pointing at the old specialist/tool ids (verified live 2026-11-29).
+  const out = psql('SELECT DISTINCT ON (name) id, name FROM workflow_entity ORDER BY name, active DESC, "createdAt" DESC;');
   const map = new Map();
   for (const line of out.split(/\r?\n/).filter(Boolean)) {
     const i = line.indexOf('\u0001');

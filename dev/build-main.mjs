@@ -346,10 +346,17 @@ if (guidance) p.systemPrompt = p.systemPrompt + '\\n\\n' + guidance;
 p.limited = n.allowed === false;
 p.remaining = (typeof n.remaining === 'number') ? n.remaining : null;
 const ms = Array.isArray(n.matches) ? n.matches : [];
-p.notebookMatches = ms.map(m => m.entry_key);
+// A generic "best-selling moisturizers" query matched the allergy example at
+// 0.824 and the safety backstop then stripped every product card. Safety
+// examples only apply when the customer actually mentions a symptom.
+const msg = String(p.chatInput || '').toLowerCase();
+const safetyKeys = new Set(['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus']);
+const symptom = /(allerg|rash|itch|react|pregnan|breastfeed|breast-feeding|cystic|hormonal|pus|puj|betha|painful|thin skin|vein|under\s*18|below\s*18|এলার্জি|অ্যালার্জি|গর্ভ|ব্রেস্ট|সিস্টিক|ব্যথা|পুঁজ|চুলকানি)/i.test(msg);
+const kept = ms.filter((m) => !safetyKeys.has(m.entry_key) || symptom);
+p.notebookMatches = kept.map(m => m.entry_key);
 // Full examples (staff_answer/lesson) for RESPONSE_CODE's leak repair. The
 // notebook is guidance, not canned text: the model always writes the reply.
-p.notebookExamples = ms;
+p.notebookExamples = kept;
 p.limitReplyBn = n.limit_reply_bn || '';
 p.limitReplyEn = n.limit_reply_en || '';
 return [{ json: p }];
