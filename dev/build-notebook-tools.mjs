@@ -164,7 +164,30 @@ if (q) {
 // almost any message, so a fixed floor alone lets noise in next to a 0.96 hit
 const margin = num('relative_margin', 0.06);
 const floor = scored.length ? Math.max(minSim, scored[0].sim - margin) : minSim;
-const examples = scored.filter(x => x.sim >= floor).slice(0, k);
+// Keep the staff examples, but only when the message is actually about that
+// topic. Embedding similarity alone matched "pores", "mobile-app", "allergy"
+// and "return-policy" to ordinary product searches (verified live 2026-11-29:
+// a shampoo query got "we have no app", a moisturizer query got "no pore
+// product"). These gates do not remove any example type — they only stop an
+// unrelated one from being applied.
+const msg = String(req.text || '').toLowerCase();
+const ENTRY_GATES = {
+  'pores': /pore|gorter|gorto|ছিদ্র|গর্ত/i,
+  'allergy-skin': /allerg|rash|itch|react|এলার্জি|অ্যালার্জি|চুলকানি/i,
+  'pregnancy-breastfeeding': /pregnan|breastfeed|breast-feeding|গর্ভ|ব্রেস্ট/i,
+  'cystic-acne': /cystic|hormonal|pus|puj|betha|painful|সিস্টিক|ব্যথা|পুঁজ/i,
+  'thin-skin-veins': /thin skin|vein|শিরা/i,
+  'mobile-app': /app|অ্যাপ/i,
+  'return-policy': /return|refund|exchange|ফেরত|রিটার্ন/i,
+  'not-available': /whiten|bright|glass skin|milia|freckle|pore|সাদা|হোয়াইট|গ্লাস/i,
+  'how-to-know-original': /original|authentic|genuine|আসল|অরিজিনাল/i,
+  'price-lower': /price|দাম|taka|৳|budget|কম|cheap/i,
+  'shop-address': /address|location|shop|দোকান|ঠিকানা/i,
+  'dabo-hidden-tag': /dabo|hidden|ট্যাগ/i,
+};
+const examples = scored
+  .filter(x => x.sim >= floor && (!ENTRY_GATES[x.r.entry_key] || ENTRY_GATES[x.r.entry_key].test(msg)))
+  .slice(0, k);
 const golden = rows.filter(r => r.golden_rule && r.lesson);
 
 const lines = [];
