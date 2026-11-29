@@ -93,7 +93,7 @@ Generate passwords (same as local), then set these production values:
 | Variable | Set to |
 |---|---|
 | `N8N_HOST` | `ai.perfectobd.com` |
-| `STORE_BASE_URL` | `https://perfectobd.com` |
+| `STORE_BASE_URL` | `https://admin.perfectobd.com` |
 | `N8N_INSTANCE_AI_MODEL_API_KEY` | your Command Code API key |
 
 > **N8N_ENCRYPTION_KEY** — copy from your existing `.env` (don't generate) if you're restoring a database backup. The encrypted credentials in the backup need this exact key.
@@ -104,7 +104,7 @@ Start and bootstrap:
 docker compose up -d
 node dev/bootstrap-creds.mjs
 node dev/create-webhook-jwt-cred.mjs
-STORE_BASE_URL=https://perfectobd.com node dev/sync.mjs
+STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs
 ```
 
 Point the widget: `window.__PERFECTO_N8N_CHAT_WEBHOOK = 'https://ai.perfectobd.com/webhook/spike/agent-chat';` and `window.__PERFECTO_N8N_AUTH_TOKEN = '<the token — see dev/create-webhook-jwt-cred.mjs>';` (the webhook requires JWT Auth — see WIDGET-CONTRACT.md).
@@ -144,9 +144,12 @@ ls -lh /www/backup/n8n-pre-deploy-*.sql.gz | tail -1   # confirm it's there
 
 # 2. check the env (a stale STORE_BASE_URL bakes the wrong host into every tool node)
 grep -E '^(STORE_BASE_URL|N8N_HOST|N8N_INSTANCE_AI_MODEL_API_KEY)=' .env
+#    and check the RUNNING container, which is what the Code nodes actually use:
+docker exec fastmart-n8n printenv STORE_BASE_URL
+#    if it differs from .env, recreate n8n before syncing: docker compose up -d --force-recreate n8n
 
 # 3. verify-only — catches bad credentials / missing workflows WITHOUT deploying
-STORE_BASE_URL=https://perfectobd.com node dev/sync.mjs --check
+STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs --check
 ```
 
 `--check` resolves credentials by name and reads every workflow id from the instance, then reports whether the built main workflow's references all resolve. If it passes, the deploy is safe.
@@ -154,7 +157,7 @@ STORE_BASE_URL=https://perfectobd.com node dev/sync.mjs --check
 ### Deploy
 
 ```bash
-STORE_BASE_URL=https://perfectobd.com node dev/sync.mjs
+STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs
 ```
 
 Last line should be `verify OK: 6 tool references + 2 credentials resolve on this instance`. Anything else means the deploy stopped before the broken workflow was activated.
@@ -164,7 +167,7 @@ Last line should be `verify OK: 6 tool references + 2 credentials resolve on thi
 ```bash
 # 5. verify the webhook is live and the agent answers correctly
 node dev/eval-harness.mjs --webhook https://ai.perfectobd.com/webhook/spike/agent-chat \
-  --store https://perfectobd.com
+  --store https://admin.perfectobd.com
 # expect pass=14  fail=0  (or only the 1 search-dependent soft warn)
 
 # 6. spot-check one workflow in the n8n UI — is it active and does its node graph look right?
@@ -186,15 +189,65 @@ The restore brings back the old workflows, credentials (encrypted with the same 
 
 | Artifact | Survives redeploy | Survives DB restore |
 |---|---|---|
-| Workflows (all 7) | yes — patch by name | yes (restored) |
+| Workflows (all) | yes — patch by name | yes (restored) |
 | Credentials (encrypted) | yes | yes (same `N8N_ENCRYPTION_KEY`) |
 | Chat memory (`chat_memory_fastmart`) | yes | yes |
+| Catalog index (`catalog_products`/`facets`/`terms`) | yes | yes (included in a full dump) |
 | Token-usage Data Table | yes | yes |
 | Execution history | yes | yes |
 | Canvas groups (n8n UI layout) | yes — self-healed by deploy.mjs | yes |
 | Owner account | yes | yes |
 
 Nothing is lost by a redeploy; `sync.mjs` is a patch, not a wipe. The only destructive operation is `docker compose down -v` (wipes the volume).
+
+---
+
+## Catalog index (semantic search)
+
+The product-discovery specialist's primary tool is **`search_catalog`** — a pgvector index of
+the catalog built from the store's HTTP API. It understands meaning plus filters (price, color,
+size, stock, skin type/concern, country, ingredients, and **any admin-defined custom field**),
+and hydrates live price/stock from `/api/v3/products/{id}` on every search.
+`search_products` (keyword) remains the fallback.
+
+Enable it once per instance:
+
+```bash
+# 1. Postgres must be the pgvector image (docker-compose.yml: pgvector/pgvector:pg16)
+docker compose up -d postgres
+
+# 2. Create the extension + catalog tables
+node dev/setup-catalog.mjs
+node dev/setup-catalog.mjs --verify
+
+# 3. Deploy the index workflow + search tool (and the agent that uses it)
+node dev/sync.mjs
+
+# 4. Build the index (start small, then full)
+node dev/sync-catalog.mjs --limit 50
+node dev/sync-catalog.mjs
+```
+
+Nightly refresh (off-peak, hash-gated — only changed products are re-embedded):
+
+```cron
+0 4 * * * cd /www/wwwroot/ai.perfectobd.com && node dev/sync-catalog.mjs >> /var/log/catalog-sync.log 2>&1
+```
+
+Run `node dev/sync-catalog.mjs` manually right after staff edit products or add a custom field.
+A new field (e.g. `origin_country`) becomes searchable/filterable on the next sync — **no code
+change, no redeploy**. Price and stock are always re-read live, so the index never serves a
+stale price.
+
+Verify:
+
+```bash
+node dev/test-catalog-search.mjs --live     # parser, normalizer, SQL (no LLM)
+node dev/eval-harness.mjs --group catalog   # end-to-end webhook cases
+```
+
+> The Postgres image swap is same-major and data-dir compatible, but take a `pg_dump` backup
+> first (see the deploy runbook above). `--reset` drops only the catalog tables.
 
 ---
 
@@ -206,8 +259,16 @@ Nothing is lost by a redeploy; `sync.mjs` is a patch, not a wipe. The only destr
 | `docker-compose.dev.yml` | Local dev add-on — Meilisearch + host mapping |
 | `.env.example` | Environment template — every variable documented |
 | `dev/prompts.js` | All system prompts and tool descriptions |
-| `dev/build-workflows.mjs` | Builds the 4 specialist + 2 tool workflows |
+| `dev/build-workflows.mjs` | Builds the 4 specialists + the tool workflows (including `search_catalog`) |
 | `dev/build-main.mjs` | Builds the main agent workflow |
+| `dev/catalog-schema.sql` | pgvector catalog tables, facets, term dictionary, field defs, search log |
+| `dev/setup-catalog.mjs` | Apply/verify/reset the catalog schema |
+| `dev/sync-catalog.mjs` | Fetch the store API, hash-diff, embed and index changed products |
+| `dev/build-catalog-index.mjs` | Builds the `catalog-index` embedding/upsert workflow |
+| `dev/catalog-ontology.mjs` | Shared vocabulary + query parsing (Bangla/Banglish/English) |
+| `dev/catalog-normalize.mjs` | Product → index row, facets, terms and 3 embedding texts |
+| `dev/catalog-search-tool-code.mjs` | The self-contained Code nodes for `search_catalog` |
+| `dev/test-catalog-search.mjs` | Deterministic catalog tests (parser, normalizer, SQL) |
 | `dev/sync.mjs` | **The deploy command** — build + deploy in dependency order, resolving every id from the instance, then verify |
 | `dev/read-wf.mjs` | Prints a workflow's real id, nodes and connections from the n8n API |
 | `dev/bootstrap-creds.mjs` | First run only: creates the owner account and credentials |
@@ -294,7 +355,7 @@ The model reaches the system two different ways, so they need different steps:
 | What | Gets the model from | To change it |
 |---|---|---|
 | **n8n Assistant** (chat panel) | `.env` | edit `.env`, then recreate + verify (above) |
-| **agent-chat workflows** | baked in at build time | `MODEL=<model> STORE_BASE_URL=https://perfectobd.com node dev/sync.mjs` |
+| **agent-chat workflows** | baked in at build time | `MODEL=<model> STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs` |
 
 > The workflows read the endpoint from the credential's **Base URL** field, not `.env` — switching providers means changing that field too (n8n editor → Credentials).
 
@@ -312,7 +373,7 @@ node dev/sync.mjs
 node dev/eval-harness.mjs
 ```
 
-> **Store host** is baked into the tool nodes at build time. For a VPS build: `STORE_BASE_URL=https://perfectobd.com node dev/sync.mjs`
+> **Store host** is baked into the tool nodes at build time. For a VPS build: `STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs`
 
 > **Model** is baked at build time. The provider can be a one-off env choice (`MODEL_PROVIDER=gemini node dev/sync.mjs`), but on any instance that should ALWAYS use a non-default provider, set it once in `.n8n-credentials.json` instead (`{ "MODEL_PROVIDER": "gemini" }`) — otherwise a plain `node dev/sync.mjs` silently redeploys the `commandcode` default over it. See `dev/model-config.mjs`.
 

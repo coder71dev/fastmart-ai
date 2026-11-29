@@ -33,12 +33,36 @@ This app **never touches the store's database directly** — everything goes
 through the store's HTTP API (`STORE_BASE_URL`). That boundary is intentional
 and load-bearing; don't add a DB connection to the store as a shortcut.
 
+### 1a. Catalog index (semantic search)
+
+The product-discovery specialist's primary tool is `search_catalog` (workflow
+`tool-search-catalog`), backed by **pgvector inside the n8n Postgres**
+(`catalog_products`, `catalog_facets`, `catalog_terms`, `catalog_field_defs`,
+`catalog_search_log`). It ranks by meaning + trigram + exact ingredient/facet
+matches, then hydrates live price/stock from `/api/v3/products/{id}`.
+
+- `dev/sync-catalog.mjs` fetches `/api/v4/products` + `/api/v3/products/{id}`,
+  normalizes **every** admin `custom_fields` key (no whitelist), and posts changed
+  docs to the `catalog-index` webhook (Gemini embeddings + Postgres upsert).
+  Nightly cron + manual after staff edits.
+- **Never hardcode a custom-field name.** Adding/renaming `origin_country` (or any
+  field) needs only the next sync — no code change, no redeploy. Read field keys
+  from `custom_fields` / `catalog_facets` / `catalog_field_defs`.
+- Price/stock are not trusted from the index; they are re-read live per search.
+- `search_products` (keyword) stays as the fallback; `product_detail` renders
+  every custom field plus the product's Q&A.
+- Setup once per instance: `node dev/setup-catalog.mjs` (needs the
+  `pgvector/pgvector:pg16` image from `docker-compose.yml`), then
+  `node dev/sync.mjs`, then `node dev/sync-catalog.mjs`.
+
 ---
 
 ## 2. The one rule that matters most: **the n8n UI is not the source of truth, the repo is**
 
 > **Exception — staff-owned data (2026-11-01).** The repo owns the *workflows*; staff own four n8n
-> Data Tables, edited from **perfecto-ai-ops → AI Apps → fastmart-ai → Assistant** (never the n8n UI):
+> Data Tables, edited from **perfecto-ai-ops → AI Apps → fastmart-ai → Assistant** (never the n8n UI).
+> **Product custom fields are also staff-owned:** they are defined on the store's product form and
+> indexed dynamically by `dev/sync-catalog.mjs` — never hardcode their names. The Data Tables:
 > `support_notebook` (customer question → staff answer + lesson; matched by meaning in the
 > `notebook-tools` workflow), `bot_settings` (daily limit, limit replies, matching knobs, and the AI
 > model choice `chat_provider`/`chat_model`/`chat_credential`), `daily_usage` and `change_history`.
