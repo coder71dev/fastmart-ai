@@ -239,6 +239,22 @@ A new field (e.g. `origin_country`) becomes searchable/filterable on the next sy
 change, no redeploy**. Price and stock are always re-read live, so the index never serves a
 stale price.
 
+**Incremental and resumable.** Reruns are safe and do not re-embed unchanged products:
+
+- it reads `id, content_hash` from `catalog_products` and posts only new/changed docs to the
+  embedding workflow; a product whose content did not change is skipped;
+- an interrupted run resumes on the next run — products already committed keep their hash and
+  are skipped, the rest are retried;
+- the hash covers names, brand/category, tags, descriptions, **all custom fields**, size/shade
+  **labels**, ingredients, SPF/PA and free-from; it deliberately excludes price, stock, rating
+  and variant prices/qty (those are hydrated live), so price/stock churn does not re-embed;
+- removed/unpublished products are deleted only on a **complete** run; `--limit`, `--ids` and
+  `--no-db` are partial and never delete;
+- `--full` forces a full re-embed.
+
+Each run still fetches every product detail because the store has no `updated_since`/bulk
+endpoint — the *embedding and upsert* work is incremental, not the network scan.
+
 Verify:
 
 ```bash

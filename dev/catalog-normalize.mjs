@@ -38,6 +38,20 @@ function uniq(arr) {
   return [...new Set((arr || []).filter(Boolean))];
 }
 
+// Canonical JSON: sort object keys and array members that are sets (tags,
+// colors, sizes) so an unchanged product never re-hashes because the API
+// reordered something.
+function canonical(v) {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === 'object') {
+    const out = {};
+    for (const k of Object.keys(v).sort()) out[k] = canonical(v[k]);
+    return out;
+  }
+  return v;
+}
+const byLabel = (a, b) => String(a.label || a).localeCompare(String(b.label || b));
+
 function fieldValues(field) {
   const v = field && field.value;
   const out = [];
@@ -340,13 +354,26 @@ export function buildProductDoc(p) {
 
   // Hash only content; price/stock/rating are hydrated live and must not churn
   // the embedding (the page shows price changing independently of content).
-  row.content_hash = stableHash({
+  // Variant price/qty are deliberately projected OUT: a price change or a
+  // sold-out size must not re-embed a product.
+  const sizeContent = sizes
+    .map((s) => ({ label: s.label, value: s.value, unit: s.unit }))
+    .sort(byLabel);
+  row.content_hash = stableHash(canonical({
     name, slug, barcode, brand, brandId, category, categoryId,
-    tags, description, shortDescription, metaDescription,
-    customFields, sizes, shades, colors, forms, finishes, routineStep,
+    tags: tags.slice().sort(),
+    description, shortDescription, metaDescription,
+    customFields,
+    sizes: sizeContent,
+    shades: shadeLabels.slice().sort(),
+    colors: colors.slice().sort(),
+    forms: forms.slice().sort(),
+    finishes: finishes.slice().sort(),
+    routineStep,
     spf: parsedSpf.spf, pa: parsedSpf.pa,
-    freeFrom, ingredients,
-  });
+    freeFrom: freeFrom.slice().sort(),
+    ingredients,
+  }));
 
   const terms = flattenTerms([
     ...customTerms,

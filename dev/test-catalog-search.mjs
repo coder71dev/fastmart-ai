@@ -351,12 +351,22 @@ if (LIVE) {
     assert.ok(d685.row.custom_fields.skin_concern.values.includes('Acne'));
     assert.equal(d685.row.routine_step, 'moisturize');
   });
-  test('live: hash is content-only (price changes do not churn it)', () => {
+  test('live: hash is content-only (price/stock changes do not churn it)', () => {
     const clone = JSON.parse(JSON.stringify(p1634));
     clone.calculable_price = 1;
     clone.current_stock = 0;
     clone.rating = 1;
+    clone.variant = clone.variant.map((v) => ({ ...v, price: 1, discount_price: 1, qty: 0 }));
     assert.equal(buildProductDoc(clone).hash, d1634.hash);
+  });
+  test('live: a new size or custom field changes the hash', () => {
+    const withSize = JSON.parse(JSON.stringify(p1634));
+    withSize.variant = [...(withSize.variant || []), { variant: '200ml', price: 3000, qty: 1 }];
+    assert.notEqual(buildProductDoc(withSize).hash, d1634.hash);
+
+    const withField = JSON.parse(JSON.stringify(p1634));
+    withField.custom_fields = { ...(withField.custom_fields || {}), shelf_life: { type: 'text', value: '24 months' } };
+    assert.notEqual(buildProductDoc(withField).hash, d1634.hash);
   });
 
   // product_detail must render the live raw custom_fields shape, not a fixed list.
