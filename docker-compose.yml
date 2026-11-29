@@ -91,7 +91,9 @@ services:
       - fastmart
 
   postgres:
-    image: postgres:16-alpine
+    # pgvector build of Postgres 16: same data dir/major version as
+    # postgres:16-alpine, plus the `vector` extension the catalog index needs.
+    image: pgvector/pgvector:pg16
     container_name: fastmart-n8n-postgres
     restart: unless-stopped
     logging: *default-logging
