@@ -61,6 +61,7 @@ const WEBHOOK_JWT_CRED_NAME = process.env.WEBHOOK_JWT_CRED_NAME || credConfig.WE
 // Deployment order = dependency order. A workflow that is called as a tool must
 // EXIST before the caller is built, because the caller needs its id.
 const TOOL_WORKFLOWS = [
+  { file: 'catalogSearchTool.json', name: 'tool-search-catalog', env: 'CATALOG_SEARCH_TOOL_ID' },
   { file: 'searchTool.json', name: 'tool-search-products', env: 'SEARCH_TOOL_ID' },
   { file: 'productDetailTool.json', name: 'tool-product-detail', env: 'DETAIL_TOOL_ID' },
   { file: 'offersTool.json', name: 'tool-current-offers', env: 'OFFERS_TOOL_ID' },
@@ -73,6 +74,9 @@ const SPECIALISTS = [
   { file: 'orderSpecialist.json', name: 'specialist-orders', env: 'ORDER_SPECIALIST_ID' },
 ];
 const MAIN = { file: 'agentChat.json', name: 'agent-chat (prod webhook)' };
+// Embedding/webhook worker that writes the pgvector catalog index. It is not
+// referenced by the agent, so it only needs to exist and be active.
+const CATALOG_INDEX = { file: 'catalogIndex.json', name: 'catalog-index' };
 // Staff notebook matching + daily message limit; called by MAIN as a
 // sub-workflow, so it is deployed before MAIN is built (like the tools above).
 const NOTEBOOK = { file: 'notebookTools.json', name: 'notebook-tools', env: 'NOTEBOOK_TOOLS_ID' };
@@ -187,6 +191,7 @@ function verify(ids) {
 
   // workflow id -> the name it must have on this instance
   const owners = new Map([
+    [ids.CATALOG_SEARCH_TOOL_ID, 'tool-search-catalog'],
     [ids.SEARCH_TOOL_ID, 'tool-search-products'],
     [ids.DETAIL_TOOL_ID, 'tool-product-detail'],
     [ids.OFFERS_TOOL_ID, 'tool-current-offers'],
@@ -357,6 +362,7 @@ async function main() {
     console.log('\n[1/3] tool sub-workflows');
     run('build-workflows.mjs', {});
 
+    ids.CATALOG_SEARCH_TOOL_ID = existing.get('tool-search-catalog');
     ids.SEARCH_TOOL_ID = existing.get('tool-search-products');
     ids.DETAIL_TOOL_ID = existing.get('tool-product-detail');
     ids.OFFERS_TOOL_ID = existing.get('tool-current-offers');
@@ -364,7 +370,11 @@ async function main() {
     if (!ids.SEARCH_TOOL_ID || !ids.DETAIL_TOOL_ID || !ids.OFFERS_TOOL_ID || !ids.READ_CART_TOOL_ID) {
       throw new Error('--check: tool sub-workflows not on this instance — run sync.mjs without --check first');
     }
-    console.log(`      searchTool=${ids.SEARCH_TOOL_ID}  detailTool=${ids.DETAIL_TOOL_ID}  offersTool=${ids.OFFERS_TOOL_ID}  readCartTool=${ids.READ_CART_TOOL_ID}`);
+    if (!ids.CATALOG_SEARCH_TOOL_ID) {
+      throw new Error('--check: tool-search-catalog not on this instance — run sync.mjs without --check first');
+    }
+    run('build-catalog-index.mjs', ids);
+    console.log(`      catalogSearchTool=${ids.CATALOG_SEARCH_TOOL_ID}  searchTool=${ids.SEARCH_TOOL_ID}  detailTool=${ids.DETAIL_TOOL_ID}  offersTool=${ids.OFFERS_TOOL_ID}  readCartTool=${ids.READ_CART_TOOL_ID}`);
     console.log('\n[2/3] specialists');
     run('build-workflows.mjs', ids);
 
@@ -381,7 +391,12 @@ async function main() {
 
     console.log('');
   } else {
-    // 1. deploy the two tool sub-workflows first (no dependencies)
+    // 0. the catalog indexer has no dependencies on the agent; deploy it first
+    //    so dev/sync-catalog.mjs can call its webhook immediately after sync.
+    run('build-catalog-index.mjs', ids);
+    deploy(CATALOG_INDEX.file);
+
+    // 1. deploy the tool sub-workflows first (no dependencies)
     console.log('\n[1/3] tool sub-workflows');
     for (const t of TOOL_WORKFLOWS) {
       run('build-workflows.mjs', {});
@@ -389,11 +404,12 @@ async function main() {
     }
     // 2. rebuild specialists with the tool ids just deployed
     const afterTools = workflowIdsByName();
+    ids.CATALOG_SEARCH_TOOL_ID = afterTools.get('tool-search-catalog');
     ids.SEARCH_TOOL_ID = afterTools.get('tool-search-products');
     ids.DETAIL_TOOL_ID = afterTools.get('tool-product-detail');
     ids.OFFERS_TOOL_ID = afterTools.get('tool-current-offers');
     ids.READ_CART_TOOL_ID = afterTools.get('tool-read-cart');
-    console.log(`      searchTool=${ids.SEARCH_TOOL_ID}  detailTool=${ids.DETAIL_TOOL_ID}  offersTool=${ids.OFFERS_TOOL_ID}  readCartTool=${ids.READ_CART_TOOL_ID}`);
+    console.log(`      catalogSearchTool=${ids.CATALOG_SEARCH_TOOL_ID}  searchTool=${ids.SEARCH_TOOL_ID}  detailTool=${ids.DETAIL_TOOL_ID}  offersTool=${ids.OFFERS_TOOL_ID}  readCartTool=${ids.READ_CART_TOOL_ID}`);
     console.log('\n[2/3] specialists');
     run('build-workflows.mjs', ids);
     for (const s of SPECIALISTS) deploy(s.file);

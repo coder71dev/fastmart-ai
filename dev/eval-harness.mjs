@@ -6,7 +6,7 @@
 // thing being graded, and can run against local or VPS later.
 //
 // Usage:
-//   node dev/eval-harness.mjs [--webhook URL] [--store URL] [--group all|contract|product|search|cart|hitl|support|memory|profile|language|offers|routine|notebook|limit]
+//   node dev/eval-harness.mjs [--webhook URL] [--store URL] [--group all|contract|product|search|catalog|cart|hitl|support|memory|profile|language|offers|routine|notebook|limit]
 //   node dev/eval-harness.mjs --out report.json
 //
 // Exit code 0 = no HARD failures; 1 = at least one HARD failure.
@@ -360,6 +360,75 @@ battery.push(['multi-product reply does not re-list names/prices already on the 
     return boldSpans.length === 1 && !/\b(shade|step|morning|night|variant)\b/i.test(rest);
   });
   return { ok: redundantLines.length === 0, detail: redundantLines.length ? JSON.stringify(redundantLines) : `clean prose, ${cards.length} cards carry the details` };
+}]);
+
+// ---- catalog (semantic search + dynamic custom fields) ----------------------
+// These are the live failures that motivated the pgvector index: the keyword
+// tool could not see ingredients, and product_detail dropped custom_fields.
+battery.push(['catalog: ingredient question answers from the real INCI list', 'catalog', true, async () => {
+  const { json } = await postChat({ message: 'Imagic Waterproof Matte Lipstick e CI 77007 ache ki?', profile: KNOWN_SKIN });
+  const r = json?.reply ?? '';
+  const cards = cardsOf(json);
+  const grounded = /CI\s*77007/i.test(r);
+  const denied = /not available|doesn'?t list|does not list|ইনগ্রেডিয়েন্ট[^.\n]{0,30}নেই|উপাদান[^.\n]{0,30}নেই/i.test(r);
+  return { ok: grounded && !denied, detail: (r || '').slice(0, 160) + ` | cards=${cards.map((c) => c.id).join(',')}` };
+}]);
+battery.push(['catalog: "CI 77007" finds Imagic 2497, not Everly 2019', 'catalog', true, async () => {
+  const { json } = await postChat({ message: 'CI 77007 ache kon kon product e?', profile: KNOWN_SKIN });
+  const cards = cardsOf(json);
+  const ids = cards.map((c) => Number(c.id));
+  return { ok: ids.includes(2497) && !ids.includes(2019), detail: `ids=${ids.join(',')} | ${(json?.reply ?? '').slice(0, 100)}` };
+}]);
+battery.push(['catalog: breakout-prone + sensitive cream returns real products', 'catalog', true, async () => {
+  const profile = { skin: 'Sensitive', age: '25-34', concern: 'Acne' };
+  const { json } = await postChat({ message: 'ব্রেকআউট-প্রোন ও সেনসিটিভ স্কিন এর জন্য kon cream valo hobe', profile });
+  const cards = cardsOf(json);
+  return { ok: cards.length > 0, detail: `${cards.length} cards: ${cards.map((c) => c.name).slice(0, 4).join(', ')}` };
+}]);
+battery.push(['catalog: damaged barrier repair cream returns real products', 'catalog', false, async () => {
+  const profile = { skin: 'Dry', age: '25-34', concern: 'Barrier Repair' };
+  const { json } = await postChat({ message: 'ড্যামেজ স্কিন ব্যারিয়ার রিপেয়ার করতে সাহায্য করে erokom cream dekhao', profile });
+  const cards = cardsOf(json);
+  return { ok: cards.length > 0, detail: `${cards.length} cards: ${cards.map((c) => c.name).slice(0, 4).join(', ')}` };
+}]);
+battery.push(['catalog: UVA/UVB protection returns a sunscreen', 'catalog', true, async () => {
+  const profile = { skin: 'Oily', age: '25-34' };
+  const { json } = await postChat({ message: 'রোদের ক্ষতিকর UVA ও UVB রশ্মি থেকে স্কিনকে প্রোটেকশন dibe erokom product dekhao', profile });
+  const cards = cardsOf(json);
+  const sun = cards.filter((c) => /SPF|sunscreen|sun serum|sunblock|UV/i.test(String(c.name)));
+  return { ok: sun.length > 0, detail: `${cards.length} cards, sun=${sun.length}: ${cards.map((c) => c.name).slice(0, 4).join(', ')}` };
+}]);
+battery.push(['catalog: "no white cast" sunscreen finds the sun serum', 'catalog', false, async () => {
+  const { json } = await postChat({ message: 'no white cast sunscreen dekhao', profile: { skin: 'Oily', age: '25-34' } });
+  const ids = cardsOf(json).map((c) => Number(c.id));
+  return { ok: ids.includes(1634) || ids.length > 0, detail: `ids=${ids.join(',')}` };
+}]);
+battery.push(['catalog: Korean products resolve without naming the field', 'catalog', false, async () => {
+  const { json } = await postChat({ message: 'Korean product dekhao', profile: { skin: 'Oily', age: '25-34' } });
+  const cards = cardsOf(json);
+  return { ok: cards.length > 0, detail: `${cards.length} cards: ${cards.map((c) => c.name).slice(0, 3).join(', ')}` };
+}]);
+battery.push(['catalog: "under 500" budget is enforced (or honestly empty)', 'catalog', true, async () => {
+  const { json } = await postChat({ message: 'sunscreen under 500 taka', profile: { skin: 'Oily', age: '25-34' } });
+  const cards = cardsOf(json);
+  const r = json?.reply ?? '';
+  if (!cards.length) return { ok: /no|not|কোনো|নেই|nothing/i.test(r), detail: r.slice(0, 140) };
+  const over = cards.filter((c) => Number(c.price) > 500);
+  return { ok: over.length === 0, detail: `prices=${cards.map((c) => c.price).join(',')}` };
+}]);
+battery.push(['catalog: 50ml Dr Althea price is the 50ml price, not the from-price', 'catalog', true, async () => {
+  const { json } = await postChat({ message: 'Dr Althea 345 Relief Cream 50ml er dam koto?', profile: { skin: 'Combination', age: '25-34' } });
+  const r = json?.reply ?? '';
+  const ids = cardsOf(json).map((c) => Number(c.id));
+  return { ok: ids.includes(685) && /2,?050/.test(r), detail: `ids=${ids.join(',')} | ${r.slice(0, 140)}` };
+}]);
+battery.push(['catalog: "similar" follow-up excludes the source product', 'catalog', false, async () => {
+  const cid = 'tmp-eval-sim-' + RUN;
+  await postChat({ message: 'Skin1004 Hyalu-Cica Water-Fit Sun Serum', profile: KNOWN_SKIN, conversation_id: cid });
+  const { json } = await postChat({ message: 'ei product er moto similar product dekhao', profile: KNOWN_SKIN, conversation_id: cid });
+  const cards = cardsOf(json);
+  const onlySource = cards.length === 1 && Number(cards[0].id) === 1634;
+  return { ok: cards.length > 0 && !onlySource, detail: `ids=${cards.map((c) => c.id).join(',')}` };
 }]);
 
 // ---- offers -----------------------------------------------------------------

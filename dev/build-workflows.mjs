@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import * as P from './prompts.js';
 import { MODEL_NODE, modelNodeFields } from './model-config.mjs';
 import { stableId } from './node-id.mjs';
+import { LABEL_MAP, ONTOLOGY } from './catalog-ontology.mjs';
+import { BUILD_SQL_CODE, FORMAT_CODE, PARSE_CODE } from './catalog-search-tool-code.mjs';
 
 const OUT = 'dev/out';
 fs.mkdirSync(OUT, { recursive: true });
@@ -29,6 +31,21 @@ const DETAIL_TOOL_ID = process.env.DETAIL_TOOL_ID || 'REPLACE_WITH_DETAIL_TOOL_I
 // array-rooted shape, however it's pointed). deploy dev/out/readCartTool.json
 // first, then rebuild with READ_CART_TOOL_ID=<id>.
 const READ_CART_TOOL_ID = process.env.READ_CART_TOOL_ID || 'REPLACE_WITH_READ_CART_TOOL_ID';
+// Semantic catalog tool (tool-search-catalog). Deploy dev/out/catalogSearchTool.json
+// first, then rebuild with CATALOG_SEARCH_TOOL_ID=<id>.
+const CATALOG_SEARCH_TOOL_ID = process.env.CATALOG_SEARCH_TOOL_ID || 'REPLACE_WITH_CATALOG_SEARCH_TOOL_ID';
+
+// Credentials for the catalog tool: embeddings + the n8n Postgres (pgvector).
+let credConfig = {};
+try { credConfig = JSON.parse(fs.readFileSync('.n8n-credentials.json', 'utf8')); } catch {}
+const EMBED_CRED = {
+  id: process.env.EMBED_CRED_ID || credConfig.EMBED_CRED_ID || 'NZ6P1UaAuMYlAFa1',
+  name: process.env.EMBED_CRED_NAME || credConfig.EMBED_CRED_NAME || 'Gemini API Palm v3',
+};
+const PG_CRED = {
+  id: process.env.PG_CRED_ID || credConfig.PG_CRED_ID || 'REPLACE_WITH_PG_CRED_ID',
+  name: process.env.PG_CRED_NAME || credConfig.PG_CRED_NAME || 'fastmart Postgres (fastmart_ai DB)',
+};
 
 // ---- language model node (shared; provider chosen in model-config.mjs) -----
 function modelNode(x, y) {
@@ -383,6 +400,7 @@ function searchToolWorkflow() {
 // as plain text (the HTML strips down to ~450 chars — no real loss).
 // ---------------------------------------------------------------------------
 const DETAIL_CODE = `
+const LABELS = ${JSON.stringify(LABEL_MAP)};
 const j = $input.first().json ?? {};
 const pidRaw = String(j.query ?? j.input ?? j.product_id ?? j.id ?? '');
 const pid = (pidRaw.match(/[0-9]+/) || [''])[0];
@@ -446,20 +464,87 @@ if (variants.length) {
   const opts = variants.map((v) => ({ name: String(v.variant ?? 'option'), price: num(v.discount_price) || num(v.price), qty: num(v.qty) }));
   const inStock = opts.filter((o) => o.qty > 0);
   const from = Math.min.apply(null, (inStock.length ? inStock : opts).map((o) => o.price));
-  out.push('Price: from ' + taka(from) + ' (price and stock are per size option)');
-  out.push('SIZE OPTIONS - pass exactly ONE of these as the variant argument:');
+  const looksSize = opts.some((o) => /\\d+\\s*(ml|g|gm|gms|oz|pc|pcs)\\b/i.test(o.name));
+  out.push('Price: from ' + taka(from) + ' (price and stock are per ' + (looksSize ? 'size' : 'shade') + ' option)');
+  out.push((looksSize ? 'SIZE' : 'SHADE') + ' OPTIONS - pass exactly ONE of these as the variant argument:');
   for (const o of opts) out.push('- ' + o.name + ' | ' + taka(o.price) + ' | ' + (o.qty > 0 ? o.qty + ' in stock' : 'OUT OF STOCK'));
 } else {
   out.push('Price: ' + taka(num(p.calculable_price) || num(p.main_price)) + ' | ' + (p.in_stock ? 'IN STOCK (' + num(p.current_stock) + ' left)' : 'OUT OF STOCK'));
   out.push('Size options: NONE - do NOT pass a variant for this product.');
 }
 out.push('Rating: ' + (num(p.rating) || 'none') + ' | sold: ' + num(p.num_of_sale));
+
+// Custom fields: every admin-defined key, no whitelist. Known keys use the
+// storefront's own labels (Skin Type / Works For / Key Benefits / Country).
+const cf = p.custom_fields && typeof p.custom_fields === 'object' ? p.custom_fields : {};
+function cfValues(f) {
+  if (!f) return [];
+  if (Array.isArray(f.values)) return f.values.map((x) => strip(String(x))).filter(Boolean);
+  // Live /api/v3 shape is {type, value}: html_box -> string, select -> [{title}].
+  if (f.value != null) {
+    if (Array.isArray(f.value)) {
+      return f.value.map((x) => {
+        if (x && typeof x === 'object') return strip(String(x.title ?? x.name ?? x.value ?? ''));
+        return strip(String(x));
+      }).filter(Boolean);
+    }
+    if (typeof f.value === 'object') {
+      const t = f.value.title ?? f.value.name ?? f.value.value;
+      return t == null ? [] : [strip(String(t))].filter(Boolean);
+    }
+    return [strip(String(f.value))].filter(Boolean);
+  }
+  const text = strip(f.text == null ? '' : f.text);
+  return text ? [text] : [];
+}
+function labelOf(key, f) {
+  return (f && f.label) || LABELS[key] || String(key).replace(/_+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
+}
+const ORDER = ['skin_type', 'skin_concern', 'key_benefits', 'benefits', 'country'];
+const used = {};
+for (const key of ORDER) {
+  const vals = cfValues(cf[key]);
+  if (!vals.length) continue;
+  used[key] = true;
+  out.push(labelOf(key, cf[key]) + ': ' + vals.join(', ').slice(0, 900));
+}
+for (const [key, f] of Object.entries(cf)) {
+  if (used[key]) continue;
+  if (/ingredient/i.test(key) || /how.?to.?use/i.test(key) || /^description$/i.test(key)) continue;
+  const vals = cfValues(f);
+  if (!vals.length) continue;
+  out.push(labelOf(key, f) + ': ' + vals.join(', ').slice(0, 900));
+}
+const ingKey = Object.keys(cf).find((k) => /ingredient/i.test(k));
+if (ingKey) {
+  const ing = cfValues(cf[ingKey]).join(' ');
+  if (ing) out.push('Ingredients: ' + ing.slice(0, 2500));
+}
+const howKey = Object.keys(cf).find((k) => /how.?to.?use/i.test(k));
+if (howKey) {
+  const how = cfValues(cf[howKey]).join(' ');
+  if (how) out.push('How to use: ' + how.slice(0, 1200));
+}
 const desc = strip(p.description);
 const short = strip(p.short_description);
 if (desc) out.push('Description: ' + desc);
-if (short && short !== desc) out.push('Short description: ' + short);
+if (short && short !== desc) out.push('Description (customer language): ' + short);
 
-return [{ json: { text: out.join('\\n') } }];
+// Q&A is a real product surface on the storefront; it often answers expiry,
+// suitability and usage questions better than the description.
+try {
+  const qaRes = await httpText(base + '/api/v4/product-questions/' + encodeURIComponent(pid));
+  const qaParsed = firstJson(qaRes.ok ? qaRes.body : null);
+  if (qaParsed && Array.isArray(qaParsed.data)) {
+    const pairs = qaParsed.data.filter((q) => q && q.content && q.answer && q.answer.content).slice(0, 5);
+    if (pairs.length) {
+      out.push('Q&A:');
+      for (const q of pairs) out.push('- Q: ' + strip(q.content).slice(0, 200) + ' | A: ' + strip(q.answer.content).slice(0, 300));
+    }
+  }
+} catch (e) {}
+
+return [{ json: { text: out.join('\\n').slice(0, 5000) } }];
 `;
 
 function productDetailToolWorkflow() {
@@ -818,6 +903,151 @@ function readCartToolWorkflow() {
 }
 
 // ---------------------------------------------------------------------------
+// Semantic catalog tool (its own sub-workflow).
+//
+// pgvector lookup over catalog_products: parse the customer's need, resolve
+// ontology + arbitrary admin facet values, embed the query, hybrid-rank, then
+// hydrate live price/stock from /api/v3/products/{id}. Falls back to the
+// keyword tool (search_products) only if this workflow reports unavailable.
+// ---------------------------------------------------------------------------
+function catalogSearchToolWorkflow() {
+  const nodes = [];
+  const connections = {};
+
+  nodes.push(
+    node({
+      parameters: { events: 'worklfow_call', inputSource: 'passthrough' },
+      name: 'Sub Trigger',
+      type: 'n8n-nodes-base.executeWorkflowTrigger',
+      typeVersion: 1.2,
+      position: pos(0, 0),
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: {
+        mode: 'runOnceForAllItems',
+        language: 'javaScript',
+        // Function replacements: JSON contains `$`-like sequences in some
+        // languages, and String.replace would interpret `$&` etc.
+        jsCode: PARSE_CODE
+          .replace('__ONTOLOGY__', () => JSON.stringify(ONTOLOGY))
+          .replace('__LABEL_MAP__', () => JSON.stringify(LABEL_MAP)),
+      },
+      name: 'Parse Request',
+      type: 'n8n-nodes-base.code',
+      typeVersion: 2,
+      position: pos(220, 0),
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: {
+        conditions: {
+          options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 3 },
+          combinator: 'and',
+          conditions: [
+            { id: 'needs-embed', leftValue: '={{ $json.needsEmbed === true }}', rightValue: '', operator: { type: 'boolean', operation: 'true', singleValue: true } },
+          ],
+        },
+        options: {},
+      },
+      name: 'Needs Embedding?',
+      type: 'n8n-nodes-base.if',
+      typeVersion: 2.3,
+      position: pos(440, 0),
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: {
+        method: 'POST',
+        url: '=https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent',
+        authentication: 'predefinedCredentialType',
+        nodeCredentialType: 'googlePalmApi',
+        sendBody: true,
+        specifyBody: 'json',
+        jsonBody: '={{ JSON.stringify({ content: { parts: [{ text: $json.embedText }] }, taskType: "RETRIEVAL_QUERY", outputDimensionality: 768 }) }}',
+        options: { timeout: 12000 },
+      },
+      name: 'Embed Query',
+      type: 'n8n-nodes-base.httpRequest',
+      typeVersion: 4.2,
+      position: pos(660, -100),
+      retryOnFail: true,
+      maxTries: 2,
+      waitBetweenTries: 400,
+      onError: 'continueRegularOutput',
+      credentials: { googlePalmApi: EMBED_CRED },
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: { mode: 'runOnceForAllItems', language: 'javaScript', jsCode: BUILD_SQL_CODE },
+      name: 'Build SQL',
+      type: 'n8n-nodes-base.code',
+      typeVersion: 2,
+      position: pos(880, 0),
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: { operation: 'executeQuery', query: '={{ $json.sql }}', options: {} },
+      name: 'Run Search',
+      type: 'n8n-nodes-base.postgres',
+      typeVersion: 2.7,
+      position: pos(1100, 0),
+      onError: 'continueRegularOutput',
+      credentials: { postgres: PG_CRED },
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: { mode: 'runOnceForAllItems', language: 'javaScript', jsCode: FORMAT_CODE },
+      name: 'Format',
+      type: 'n8n-nodes-base.code',
+      typeVersion: 2,
+      position: pos(1320, 0),
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: { operation: 'executeQuery', query: '={{ $json.logSql }}', options: {} },
+      name: 'Log Search',
+      type: 'n8n-nodes-base.postgres',
+      typeVersion: 2.7,
+      position: pos(1540, 0),
+      onError: 'continueRegularOutput',
+      credentials: { postgres: PG_CRED },
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: {
+        mode: 'runOnceForAllItems',
+        language: 'javaScript',
+        jsCode: `return [{ json: { text: $('Format').first().json.text } }];`,
+      },
+      name: 'Format Out',
+      type: 'n8n-nodes-base.code',
+      typeVersion: 2,
+      position: pos(1760, 0),
+    }),
+  );
+
+  connections['Sub Trigger'] = { main: [[{ node: 'Parse Request', type: 'main', index: 0 }]] };
+  connections['Parse Request'] = { main: [[{ node: 'Needs Embedding?', type: 'main', index: 0 }]] };
+  connections['Needs Embedding?'] = { main: [[{ node: 'Embed Query', type: 'main', index: 0 }], [{ node: 'Build SQL', type: 'main', index: 0 }]] };
+  connections['Embed Query'] = { main: [[{ node: 'Build SQL', type: 'main', index: 0 }]] };
+  connections['Build SQL'] = { main: [[{ node: 'Run Search', type: 'main', index: 0 }]] };
+  connections['Run Search'] = { main: [[{ node: 'Format', type: 'main', index: 0 }]] };
+  connections['Format'] = { main: [[{ node: 'Log Search', type: 'main', index: 0 }]] };
+  connections['Log Search'] = { main: [[{ node: 'Format Out', type: 'main', index: 0 }]] };
+
+  return { name: 'tool-search-catalog', nodes, connections, settings: { executionOrder: 'v1' } };
+}
+
+// ---------------------------------------------------------------------------
 // Specialists
 // ---------------------------------------------------------------------------
 
@@ -828,6 +1058,20 @@ const productDiscovery = specialistWorkflow('specialist-product-discovery', P.PR
   // Read-only specialist, so there is no cart-safety reason to withhold steps.
   returnSteps: true,
   tools: [
+    {
+      // Primary search: meaning + filters + arbitrary admin attributes. The
+      // keyword tool below stays as the explicit fallback.
+      name: 'search_catalog',
+      type: '@n8n/n8n-nodes-langchain.toolWorkflow',
+      typeVersion: 2.1,
+      params: {
+        name: 'search_catalog',
+        description: P.TOOL.searchCatalog,
+        source: 'database',
+        workflowId: { value: CATALOG_SEARCH_TOOL_ID },
+        workflowInputs: { mappingMode: 'defineBelow', value: null },
+      },
+    },
     {
       name: 'search_products',
       type: '@n8n/n8n-nodes-langchain.toolWorkflow',
@@ -1273,10 +1517,12 @@ fs.writeFileSync(`${OUT}/searchTool.json`, JSON.stringify(searchToolWorkflow(), 
 fs.writeFileSync(`${OUT}/productDetailTool.json`, JSON.stringify(productDetailToolWorkflow(), null, 2));
 fs.writeFileSync(`${OUT}/offersTool.json`, JSON.stringify(offersToolWorkflow(), null, 2));
 fs.writeFileSync(`${OUT}/readCartTool.json`, JSON.stringify(readCartToolWorkflow(), null, 2));
+fs.writeFileSync(`${OUT}/catalogSearchTool.json`, JSON.stringify(catalogSearchToolWorkflow(), null, 2));
 
-console.log('built specialists:', Object.keys(specMap).join(', '), '+ searchTool + productDetailTool + offersTool + readCartTool');
+console.log('built specialists:', Object.keys(specMap).join(', '), '+ searchTool + productDetailTool + offersTool + readCartTool + catalogSearchTool');
 console.log('search tool workflow id:', SEARCH_TOOL_ID);
 console.log('product-detail tool workflow id:', DETAIL_TOOL_ID);
 console.log('read-cart tool workflow id:', READ_CART_TOOL_ID);
+console.log('catalog-search tool workflow id:', CATALOG_SEARCH_TOOL_ID);
 console.log('model:', MODEL_NODE.provider, '->', MODEL_NODE.model);
 console.log('out dir:', OUT);
