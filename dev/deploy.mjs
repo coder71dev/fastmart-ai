@@ -153,6 +153,49 @@ function reconcileGroups(wf, existingId) {
   }
   return { groups: keptGroups, changes };
 }
+const sqlStr = (s) => "'" + String(s == null ? '' : s).replace(/'/g, "''") + "'";
+
+// n8n can keep a workflow row whose version/share data is corrupt: PATCH says
+// "no permission" and activate says "Version not found" even though the row is
+// the owner's. The repo is the source of truth, so rename the broken row out of
+// the way and create a fresh workflow with the same name/body.
+function orphanWorkflow(id, name) {
+  const byId = psql(
+    `UPDATE workflow_entity SET name = name || ' (orphaned ' || to_char(now(),'YYYY-MM-DD') || ')' ` +
+    `WHERE id = ${sqlStr(id)} AND name NOT LIKE '% (orphaned %' RETURNING id;`,
+  );
+  if (byId) return byId;
+  return psql(
+    `UPDATE workflow_entity SET name = name || ' (orphaned ' || to_char(now(),'YYYY-MM-DD') || ')' ` +
+    `WHERE name = ${sqlStr(name)} AND name NOT LIKE '% (orphaned %' RETURNING id;`,
+  );
+}
+
+async function recreateWorkflow(wf, oldId, noActivate) {
+  console.log(`  recreating ${wf.name} (old id ${oldId})...`);
+  if (oldId) {
+    const de = await api('POST', `/workflows/${oldId}/deactivate`, {});
+    if (de.status >= 400) await api('POST', `/workflows/${oldId}/unpublish`, {});
+  }
+  const renamed = orphanWorkflow(oldId, wf.name);
+  if (renamed) console.log(`  orphaned old workflow id ${renamed}`);
+  else console.log('  WARN: could not rename the old row; a duplicate name may remain');
+  const { status, json } = await api('POST', '/workflows', wf);
+  if (status !== 200) throw new Error(`recreate ${wf.name} failed: ${status} ${JSON.stringify(json).slice(0, 300)}`);
+  const newId = json.data.id;
+  const versionId = json.data.versionId;
+  if (noActivate) {
+    console.log(`${wf.name} => ${newId} (recreated draft, not activated)`);
+    return;
+  }
+  const act = await api('POST', `/workflows/${newId}/activate`, versionId ? { versionId } : {});
+  if (act.status !== 200) {
+    throw new Error(`recreate ${wf.name}: activation failed ${act.status} ${JSON.stringify(act.json).slice(0, 300)}`);
+  }
+  const av = act.json?.data?.activeVersionId ?? act.json?.data?.versionId ?? '(no versionId returned)';
+  console.log(`${wf.name} => ${newId} activeVersion=${av} (recreated)`);
+}
+
 async function main() {
   const files = process.argv.slice(2).filter((a) => !a.startsWith('--'));
   const noActivate = process.argv.includes('--no-activate');
@@ -201,6 +244,10 @@ async function main() {
         }
       }
       resp = attempt.json;
+      if (attempt.status === 404 && process.env.NO_RECREATE !== '1' && /permission|not found/i.test(JSON.stringify(resp))) {
+        await recreateWorkflow(wf, id, noActivate);
+        continue;
+      }
       if (attempt.status !== 200) throw new Error(`PATCH ${wf.name} failed: ${attempt.status} ${JSON.stringify(resp)}`);
     } else {
       const { status, json } = await api('POST', '/workflows', wf);
@@ -223,6 +270,10 @@ async function main() {
       vId = cur.json?.data?.versionId;
     }
     const act = await api('POST', `/workflows/${id}/activate`, vId ? { versionId: vId } : {});
+    if (act.status !== 200 && found && process.env.NO_RECREATE !== '1' && /version not found|permission/i.test(JSON.stringify(act.json))) {
+      await recreateWorkflow(wf, id, false);
+      continue;
+    }
     if (act.status !== 200) {
       throw new Error(
         `activate ${wf.name} failed: ${act.status} ${JSON.stringify(act.json).slice(0, 300)}` +
