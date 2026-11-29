@@ -281,6 +281,33 @@ if (fs.existsSync(INDEX)) {
     assert.ok(item.facetsSql.includes('NOT EXISTS'));
     assert.ok(item.facetsSql.includes('ON CONFLICT (product_id,field_key,value_norm) DO UPDATE'));
   });
+
+  // Regression: HTTP Request drops docIndex/kind. Group must re-attach them by
+  // pairedItem, or every document is falsely marked "embedding missing".
+  const groupFn = new AsyncFunction('$', '$input', idxWf.nodes.find((n) => n.name === 'Group Vectors').parameters.jsCode);
+  await testAsync('index grouping: reattaches docIndex/kind via pairedItem', async () => {
+    const doc = { row: { id: 999999, name: 'Test Product' }, texts: {} };
+    const validate = ['search', 'concern', 'ingredients'].map((kind, i) => ({ json: { docIndex: 0, kind, text: kind } }));
+    const outputs = [0, 1, 2].map((i) => ({ json: { embedding: { values: [0.1, 0.2] } }, pairedItem: { item: i } }));
+    const out = await groupFn(
+      (name) => ({ all: () => (name === 'Validate' ? validate : []), first: () => ({ json: { body: { docs: [doc] } } }) }),
+      { all: () => outputs },
+    );
+    assert.equal(out.length, 1);
+    assert.equal(out[0].json.ok, true);
+    assert.equal(out[0].json.search.length, 2);
+  });
+  await testAsync('index grouping: propagates the real embedding error', async () => {
+    const doc = { row: { id: 999999, name: 'Test Product' }, texts: {} };
+    const validate = [{ json: { docIndex: 0, kind: 'search', text: 'x' } }];
+    const outputs = [{ json: { error: { message: 'quota exceeded' } }, pairedItem: { item: 0 } }];
+    const out = await groupFn(
+      (name) => ({ all: () => validate, first: () => ({ json: { body: { docs: [doc] } } }) }),
+      { all: () => outputs },
+    );
+    assert.equal(out[0].json.ok, false);
+    assert.match(out[0].json.error, /quota exceeded/);
+  });
 }
 
 // ---- live store fixtures ----------------------------------------------------

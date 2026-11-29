@@ -56,19 +56,35 @@ const docs = (() => {
   try { const b = $('Webhook').first().json.body ?? $('Webhook').first().json; return Array.isArray(b.docs) ? b.docs : []; }
   catch (e) { return []; }
 })();
+// The HTTP Request node returns ONLY the response body; it does not preserve
+// docIndex/kind from its input. Re-attach them via pairedItem (falling back to
+// output order), otherwise every doc is marked "embedding missing" even though
+// the embeddings are right there.
+const meta = $('Validate').all().map((x) => x.json || {});
+const outputs = $input.all();
 const vec = new Map();
-for (const item of $input.all()) {
+const embErrors = new Map();
+for (let idx = 0; idx < outputs.length; idx++) {
+  const item = outputs[idx] || {};
   const j = item.json || {};
-  if (j.docIndex == null || j.docIndex < 0 || !j.kind) continue;
+  const paired = item.pairedItem && typeof item.pairedItem.item === 'number' ? item.pairedItem.item : idx;
+  const m = meta[paired] || meta[idx] || {};
+  const docIndex = j.docIndex != null ? j.docIndex : m.docIndex;
+  const kind = j.kind || m.kind;
+  if (docIndex == null || docIndex < 0 || !kind) continue;
   const values = j.embedding && Array.isArray(j.embedding.values) ? j.embedding.values : null;
-  if (values && values.length) vec.set(j.docIndex + ':' + j.kind, values);
+  if (values && values.length) vec.set(docIndex + ':' + kind, values);
+  else if (j.error) embErrors.set(docIndex + ':' + kind, typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error)));
 }
 const out = [];
 for (let i = 0; i < docs.length; i++) {
   const d = docs[i] || {};
   if (!d.row || !d.row.id) continue;
   const search = vec.get(i + ':search') || null;
-  if (!search) { out.push({ json: { id: d.row.id, ok: false, error: 'search embedding missing' } }); continue; }
+  if (!search) {
+    out.push({ json: { id: d.row.id, ok: false, error: embErrors.get(i + ':search') || 'search embedding missing' } });
+    continue;
+  }
   out.push({ json: {
     id: d.row.id,
     ok: true,

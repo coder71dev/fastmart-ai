@@ -272,6 +272,8 @@ async function main() {
   console.log(`\nindexed=${indexed} failed=${failed.length} field_defs=${fieldCount}`);
   if (failed.length) {
     console.log('failed ids:', failed.slice(0, 20).map((f) => f.id).join(', '));
+    console.log('first errors:');
+    for (const f of failed.slice(0, 5)) console.log('  - ' + f.id + ': ' + String(f.error || '').slice(0, 300));
     if (STRICT) process.exit(1);
     console.log('rerun with --ids=<failed ids> to retry');
   }
