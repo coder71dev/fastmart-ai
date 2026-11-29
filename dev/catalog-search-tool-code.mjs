@@ -178,6 +178,33 @@ function parseRequest(raw) {
   }
   var query = String(pick('query', 'input', 'message', 'task', 'request') || '').trim();
   var action = String(pick('action') || 'search').toLowerCase();
+  // A product-type word in the query is a real scope, not just a ranking hint.
+  // Without this, sort=popularity returns the store's best-selling cosmetics
+  // regardless of "moisturizer" (verified live 2026-11-29).
+  var CATEGORY_HINTS = [
+    [/\b(moisturi[sz]ers?|moisturi[sz]ing|cream|lotions?|emulsions?)\b/i, ['moisturizer', 'moisturiser', 'cream', 'lotion', 'emulsion']],
+    [/\b(cleansers?|face wash|facewash|cleansing foam)\b/i, ['cleanser', 'face wash', 'facewash', 'cleansing']],
+    [/\btoners?\b/i, ['toner']],
+    [/\b(serums?|essences?|ampoules?)\b/i, ['serum', 'essence', 'ampoule']],
+    [/\b(sunscreens?|sunblocks?|sun cream|spf)\b/i, ['sunscreen', 'sunblock', 'sun cream']],
+    [/\b(eye cream|eye serum|eye care)\b/i, ['eye cream', 'eye serum', 'eye care']],
+    [/\b(lipsticks?|lip gloss|lip balm|lip liner|lip tint)\b/i, ['lipstick', 'lip gloss', 'lip balm', 'lip liner', 'lip tint']],
+    [/\b(shampoos?|conditioners?)\b/i, ['shampoo', 'conditioner']],
+    [/\b(body lotion|body wash|body cream|body butter)\b/i, ['body lotion', 'body wash', 'body cream', 'body butter']],
+    [/\b(sheet mask|face mask)\b/i, ['sheet mask', 'face mask']],
+    [/\b(foundation|concealer|primer|blush|highlighter|eyeliner|mascara|eyeshadow)\b/i, ['foundation', 'concealer', 'primer', 'blush', 'highlighter', 'eyeliner', 'mascara', 'eyeshadow']],
+    [/\bpowders?\b/i, ['powder']],
+    [/\b(fragrance|perfume)\b/i, ['fragrance', 'perfume']],
+  ];
+  var categoryTerms = [];
+  var seenCat = {};
+  for (var ci = 0; ci < CATEGORY_HINTS.length; ci++) {
+    if (!CATEGORY_HINTS[ci][0].test(query)) continue;
+    for (var cj = 0; cj < CATEGORY_HINTS[ci][1].length; cj++) {
+      var ct = CATEGORY_HINTS[ci][1][cj];
+      if (!seenCat[ct]) { seenCat[ct] = 1; categoryTerms.push(ct); }
+    }
+  }
   var attributes = {};
   var rawAttrs = obj.attributes && typeof obj.attributes === 'object' ? obj.attributes : {};
   for (var key in rawAttrs) {
@@ -193,14 +220,15 @@ function parseRequest(raw) {
   var mustNot = [].concat(obj.must_not || obj.mustNot || []).filter(function (x) { return x != null && x !== ''; }).map(String);
   var profile = obj.profile && typeof obj.profile === 'object' ? obj.profile : {};
   var money = parseMoney(query);
-  var minPrice = obj.min_price != null ? Number(obj.min_price) : money.min;
-  var maxPrice = obj.max_price != null ? Number(obj.max_price) : money.max;
+  var minPrice = obj.min_price != null && obj.min_price !== '' ? Number(obj.min_price) : money.min;
+  var maxPrice = obj.max_price != null && obj.max_price !== '' ? Number(obj.max_price) : money.max;
   var spfpa = parseSpfPa(query);
   var digits = query.replace(/\s+/g, '');
   var barcode = obj.barcode ? String(obj.barcode) : (/^\d{8,14}$/.test(digits) ? digits : null);
   var p = {
     action: action,
     query: query,
+    categoryTerms: action === 'search' ? categoryTerms : [],
     attributes: attributes,
     hardAttributes: attributes,
     mustNot: mustNot,
@@ -210,7 +238,7 @@ function parseRequest(raw) {
     size: obj.size ? parseSizeToken(obj.size) : parseSizeToken(query),
     minPrice: isFinite(minPrice) ? minPrice : null,
     maxPrice: isFinite(maxPrice) ? maxPrice : null,
-    inStockOnly: obj.in_stock_only !== false,
+    inStockOnly: !(obj.in_stock_only === false || obj.in_stock_only === 'false' || obj.in_stock_only === 0 || obj.in_stock_only === '0'),
     sort: String(obj.sort || 'relevance').toLowerCase(),
     limit: Math.max(1, Math.min(20, parseInt(obj.limit, 10) || 6)),
     productId: obj.product_id != null ? parseInt(obj.product_id, 10) : (obj.productId != null ? parseInt(obj.productId, 10) : (obj.id != null ? parseInt(obj.id, 10) : null)),
@@ -231,6 +259,7 @@ var input = raw;
 if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
   var cand = raw.request != null ? raw.request : (raw.query != null ? raw.query : (raw.input != null ? raw.input : raw.message));
   if (raw.action || raw.attributes || raw.must_not || raw.mustNot || raw.category || raw.brand || raw.product_id) input = raw;
+  else if (cand && typeof cand === 'object') input = cand;
   else if (typeof cand === 'string') input = Object.assign({}, raw, { query: cand });
 }
 if (typeof raw === 'string') input = raw;
@@ -308,6 +337,12 @@ if (p.brand) {
 if (p.minPrice != null) strict.push('p.price >= ' + n(p.minPrice));
 if (p.maxPrice != null) strict.push('p.price <= ' + n(p.maxPrice));
 if (p.color) strict.push('p.colors && ' + textArr([p.color]));
+if (p.categoryTerms && p.categoryTerms.length) {
+  var catConds = p.categoryTerms.map(function (term) {
+    return '(p.category ILIKE ' + ilike(term) + ' OR p.category_path ILIKE ' + ilike(term) + ' OR p.name ILIKE ' + ilike(term) + ')';
+  });
+  strict.push('(' + catConds.join(' OR ') + ')');
+}
 if (p.size) {
   var sv = '((x->>\'value\')::numeric = ' + n(p.size.value) + ')';
   if (p.size.unit) sv += ' AND (x->>\'unit\' = ' + q(p.size.unit) + ')';
@@ -357,16 +392,24 @@ var score = '(' + w.sem + '*' + semExpr() + ' + ' + w.kw + '*' + kw + ' + ' + w.
 var overBudget = p.maxPrice != null ? '(CASE WHEN p.price > ' + n(p.maxPrice) + ' THEN true ELSE false END)' : 'false';
 
 var sort = p.sort || 'relevance';
+// A ranking sort must rank WITHIN what the customer asked about. When the
+// query carries a product type ("moisturizer") the strict CTE already scopes
+// it; otherwise put relevance first so "best-selling K-beauty" cannot return
+// unrelated top sellers. Pure "best sellers" stays a global sold ranking.
+var qNorm = String(p.query || '').toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
+var genericRanking = qNorm === 'popular products' || /^(best|top|popular|trending|new|newest|discount|deals?|offers?|sale|best selling|best sellers?)( (products?|items?|ones?|selling|sellers?))*$/.test(qNorm);
+var relevanceFirst = !genericRanking && !(p.categoryTerms && p.categoryTerms.length);
+var rankPrefix = relevanceFirst ? 'score DESC, ' : '';
 var orderBy;
 var outerOrder;
 if (sort === 'price_asc') { orderBy = 'p.price ASC NULLS LAST'; outerOrder = 'price ASC NULLS LAST'; }
 else if (sort === 'price_desc') { orderBy = 'p.price DESC NULLS LAST'; outerOrder = 'price DESC NULLS LAST'; }
-else if (sort === 'rating') { orderBy = 'p.rating DESC, p.reviews DESC'; outerOrder = 'rating DESC, reviews DESC'; }
-else if (sort === 'popularity') { orderBy = 'p.sold DESC'; outerOrder = 'sold DESC'; }
-else if (sort === 'newest') { orderBy = 'p.created_at DESC NULLS LAST'; outerOrder = 'id DESC'; }
-else if (sort === 'discount') { orderBy = 'p.discount_percent DESC'; outerOrder = 'discount_percent DESC'; }
+else if (sort === 'rating') { orderBy = rankPrefix + 'p.rating DESC, p.reviews DESC'; outerOrder = rankPrefix + 'rating DESC, reviews DESC'; }
+else if (sort === 'popularity') { orderBy = rankPrefix + 'p.sold DESC'; outerOrder = rankPrefix + 'sold DESC'; }
+else if (sort === 'newest') { orderBy = rankPrefix + 'p.created_at DESC NULLS LAST'; outerOrder = rankPrefix + 'id DESC'; }
+else if (sort === 'discount') { orderBy = rankPrefix + 'p.discount_percent DESC'; outerOrder = rankPrefix + 'discount_percent DESC'; }
 else if (sort === 'value') { orderBy = 'p.price_per_unit ASC NULLS LAST'; outerOrder = 'price ASC NULLS LAST'; }
-else if (sort === 'deal') { orderBy = 'p.flash_deal DESC, score DESC'; outerOrder = 'flash_deal DESC, score DESC'; }
+else if (sort === 'deal') { orderBy = rankPrefix + 'p.flash_deal DESC, score DESC'; outerOrder = rankPrefix + 'flash_deal DESC, score DESC'; }
 else { orderBy = 'score DESC, p.rating DESC'; outerOrder = 'score DESC'; }
 
 var sql;

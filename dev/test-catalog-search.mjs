@@ -188,7 +188,7 @@ if (toolWf) {
     const q = 'niacinamide serum 50ml under 1200';
     const shared = parseRequest({ query: q });
     const tool = await parseTool({ query: q });
-    for (const k of ['mode', 'softTerms', 'mustNot', 'minPrice', 'maxPrice', 'color', 'barcode', 'spf', 'paLevel']) {
+    for (const k of ['mode', 'softTerms', 'mustNot', 'categoryTerms', 'minPrice', 'maxPrice', 'color', 'barcode', 'spf', 'paLevel']) {
       assert.deepEqual(tool[k], shared[k], k);
     }
   });
@@ -237,6 +237,25 @@ if (toolWf) {
     assert.ok(out.sql.includes('strict AS'));
     assert.ok(out.sql.includes('fb AS'));
     assert.ok(out.sql.includes('count(*) FROM strict'));
+  });
+
+  test('parser: a product type becomes a category scope', () => {
+    const p = parseRequest({ query: 'Show me best-selling moisturizers', sort: 'popularity' });
+    assert.deepEqual(p.categoryTerms, ['moisturizer', 'moisturiser', 'cream', 'lotion', 'emulsion']);
+    assert.equal(p.sort, 'popularity');
+  });
+
+  await testAsync('SQL: best-selling moisturizers scopes to moisturizers, then sold', async () => {
+    const out = await buildSql({ query: 'Show me best-selling moisturizers', sort: 'popularity' });
+    assert.ok(out.sql.includes("p.category ILIKE '%moisturizer%'"), 'category scope');
+    assert.ok(out.sql.includes("p.name ILIKE '%moisturizer%'"), 'name scope');
+    assert.ok(/ORDER BY p\.sold DESC/.test(out.sql), 'sold ranking');
+    assert.ok(!/ORDER BY score DESC, p\.sold DESC/.test(out.sql), 'category already scopes it');
+  });
+
+  await testAsync('SQL: ranking without a category puts relevance first', async () => {
+    const out = await buildSql({ query: 'best k-beauty', sort: 'popularity' });
+    assert.ok(out.sql.includes('ORDER BY score DESC, p.sold DESC'), 'relevance then sold');
   });
 }
 

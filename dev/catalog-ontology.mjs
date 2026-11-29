@@ -454,6 +454,29 @@ export function parseRequest(raw) {
   const actionRaw = String(pick('action') || 'search').toLowerCase();
   const action = ['search', 'similar', 'facets', 'shades'].includes(actionRaw) ? actionRaw : 'search';
 
+  // A product-type word is a real scope, so "best-selling moisturizers" cannot
+  // return the store's best-selling cosmetics (live 2026-11-29).
+  const CATEGORY_HINTS = [
+    [/\b(moisturi[sz]ers?|moisturi[sz]ing|cream|lotions?|emulsions?)\b/i, ['moisturizer', 'moisturiser', 'cream', 'lotion', 'emulsion']],
+    [/\b(cleansers?|face wash|facewash|cleansing foam)\b/i, ['cleanser', 'face wash', 'facewash', 'cleansing']],
+    [/\btoners?\b/i, ['toner']],
+    [/\b(serums?|essences?|ampoules?)\b/i, ['serum', 'essence', 'ampoule']],
+    [/\b(sunscreens?|sunblocks?|sun cream|spf)\b/i, ['sunscreen', 'sunblock', 'sun cream']],
+    [/\b(eye cream|eye serum|eye care)\b/i, ['eye cream', 'eye serum', 'eye care']],
+    [/\b(lipsticks?|lip gloss|lip balm|lip liner|lip tint)\b/i, ['lipstick', 'lip gloss', 'lip balm', 'lip liner', 'lip tint']],
+    [/\b(shampoos?|conditioners?)\b/i, ['shampoo', 'conditioner']],
+    [/\b(body lotion|body wash|body cream|body butter)\b/i, ['body lotion', 'body wash', 'body cream', 'body butter']],
+    [/\b(sheet mask|face mask)\b/i, ['sheet mask', 'face mask']],
+    [/\b(foundation|concealer|primer|blush|highlighter|eyeliner|mascara|eyeshadow)\b/i, ['foundation', 'concealer', 'primer', 'blush', 'highlighter', 'eyeliner', 'mascara', 'eyeshadow']],
+    [/\bpowders?\b/i, ['powder']],
+    [/\b(fragrance|perfume)\b/i, ['fragrance', 'perfume']],
+  ];
+  const categoryTerms = [];
+  for (const [re, terms] of CATEGORY_HINTS) {
+    if (!re.test(query)) continue;
+    for (const t of terms) if (!categoryTerms.includes(t)) categoryTerms.push(t);
+  }
+
   const attributes = {};
   const rawAttrs = obj.attributes && typeof obj.attributes === 'object' ? obj.attributes : {};
   for (const [k, v] of Object.entries(rawAttrs)) {
@@ -472,8 +495,8 @@ export function parseRequest(raw) {
 
   const profile = obj.profile && typeof obj.profile === 'object' ? obj.profile : {};
   const money = parseMoney(query);
-  const minPrice = obj.min_price != null ? Number(obj.min_price) : (obj.budget_min != null ? Number(obj.budget_min) : money.min);
-  const maxPrice = obj.max_price != null ? Number(obj.max_price) : (obj.budget_max != null ? Number(obj.budget_max) : money.max);
+  const minPrice = obj.min_price != null && obj.min_price !== '' ? Number(obj.min_price) : (obj.budget_min != null ? Number(obj.budget_min) : money.min);
+  const maxPrice = obj.max_price != null && obj.max_price !== '' ? Number(obj.max_price) : (obj.budget_max != null ? Number(obj.budget_max) : money.max);
   const spfpa = parseSpfPa(query);
   const digits = query.replace(/\s+/g, '');
   const barcode = obj.barcode ? String(obj.barcode) : (/^\d{8,14}$/.test(digits) ? digits : null);
@@ -482,6 +505,7 @@ export function parseRequest(raw) {
   const parsed = {
     action,
     query,
+    categoryTerms: action === 'search' ? categoryTerms : [],
     attributes,
     mustNot,
     category: obj.category ? String(obj.category).trim() : null,
@@ -490,7 +514,7 @@ export function parseRequest(raw) {
     size,
     minPrice: Number.isFinite(minPrice) ? minPrice : null,
     maxPrice: Number.isFinite(maxPrice) ? maxPrice : null,
-    inStockOnly: obj.in_stock_only !== false,
+    inStockOnly: !(obj.in_stock_only === false || obj.in_stock_only === 'false' || obj.in_stock_only === 0 || obj.in_stock_only === '0'),
     sort: String(obj.sort || 'relevance').toLowerCase(),
     limit: Math.max(1, Math.min(20, parseInt(obj.limit, 10) || 6)),
     productId: obj.product_id != null ? parseInt(obj.product_id, 10) : (obj.productId != null ? parseInt(obj.productId, 10) : (obj.id != null ? parseInt(obj.id, 10) : null)),
