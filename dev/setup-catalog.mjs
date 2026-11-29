@@ -30,11 +30,20 @@ function queryDb(db, sql) {
   return r.status === 0 ? (r.stdout || '').trim() : '';
 }
 function detectAiDb() {
+  // Prefer the DB that actually holds catalog rows; the credential may point at
+  // fastmart_n8n even when chat memory is in fastmart_ai (verified 2026-11-29).
+  let best = null;
+  for (const db of ['fastmart_ai', 'fastmart_n8n']) {
+    if (!queryDb(db, "SELECT to_regclass('public.catalog_products');")) continue;
+    const n = Number(queryDb(db, 'SELECT count(*) FROM catalog_products;')) || 0;
+    if (!best || n > best.n) best = { db, n };
+  }
+  if (best && best.n > 0) return best.db;
   for (const db of ['fastmart_ai', 'fastmart_n8n']) {
     if (queryDb(db, "SELECT to_regclass('public.chat_memory_fastmart');")) return db;
   }
   if (queryDb('postgres', "SELECT 1 FROM pg_database WHERE datname='fastmart_ai';")) return 'fastmart_ai';
-  return 'fastmart_n8n';
+  return best ? best.db : 'fastmart_n8n';
 }
 const DB = value('--db', process.env.PG_DATABASE || detectAiDb());
 

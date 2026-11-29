@@ -16,6 +16,10 @@ import { buildProductDoc } from './catalog-normalize.mjs';
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(n);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 && args[i + 1] ? args[i + 1] : d; };
+if (flag('--verify')) {
+  console.error('--verify belongs to setup-catalog: node dev/setup-catalog.mjs --verify');
+  process.exit(1);
+}
 
 const HERE = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const ROOT = HERE.replace(/\/dev\/$/, '/');
@@ -44,11 +48,22 @@ function queryDb(db, sql) {
   return r.status === 0 ? (r.stdout || '').trim() : '';
 }
 function detectAiDb() {
+  // The Postgres credential can point at fastmart_n8n even though chat memory
+  // lives in fastmart_ai. The catalog rows are the ground truth: a DB that has
+  // them is where the index writer wrote (verified 2026-11-29: sync read
+  // fastmart_ai and saw 0 while the tool read 3,060 rows elsewhere).
+  let best = null;
+  for (const db of ['fastmart_ai', 'fastmart_n8n']) {
+    if (!queryDb(db, "SELECT to_regclass('public.catalog_products');")) continue;
+    const n = Number(queryDb(db, 'SELECT count(*) FROM catalog_products;')) || 0;
+    if (!best || n > best.n) best = { db, n };
+  }
+  if (best && best.n > 0) return best.db;
   for (const db of ['fastmart_ai', 'fastmart_n8n']) {
     if (queryDb(db, "SELECT to_regclass('public.chat_memory_fastmart');")) return db;
   }
   if (queryDb('postgres', "SELECT 1 FROM pg_database WHERE datname='fastmart_ai';")) return 'fastmart_ai';
-  return 'fastmart_n8n';
+  return best ? best.db : 'fastmart_n8n';
 }
 const DB = opt('--db', process.env.PG_DATABASE || env.PG_DATABASE || detectAiDb());
 const CONCURRENCY = Math.max(1, Math.min(16, parseInt(opt('--concurrency', '8'), 10) || 8));
