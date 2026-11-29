@@ -19,10 +19,21 @@ const args = process.argv.slice(2);
 const flag = (n) => args.includes(n);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 && args[i + 1] ? args[i + 1] : d; };
 const CONTAINER = opt('--container', process.env.PG_CONTAINER || 'fastmart-n8n-postgres');
-const DB = opt('--db', process.env.PG_DATABASE || 'fastmart_n8n');
 const USER = opt('--user', process.env.PG_USER || 'n8n');
+// Workflows live in the n8n APP database, not necessarily the AI/catalog DB.
+function n8nDb() {
+  if (process.env.N8N_DB) return process.env.N8N_DB;
+  try {
+    const r = spawnSync('docker', ['exec', 'fastmart-n8n', 'printenv', 'DB_POSTGRESDB_DATABASE'], { encoding: 'utf8' });
+    const v = (r.stdout || '').trim();
+    if (r.status === 0 && v) return v;
+  } catch (e) {}
+  return 'fastmart_n8n';
+}
+const DB = opt('--db', n8nDb());
 const NAMES = opt('--names', 'specialist-cart').split(',').map((s) => s.trim()).filter(Boolean);
 const DRY = flag('--dry-run');
+const RECREATE = flag('--recreate');
 
 function psql(sql) {
   const r = spawnSync('docker', ['exec', '-i', CONTAINER, 'psql', '-U', USER, '-d', DB, '-t', '-A', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c', sql], { encoding: 'utf8' });
@@ -38,7 +49,7 @@ try {
   const ownerProject = psql(`SELECT p.id FROM project p JOIN project_relation pr ON pr."projectId"=p.id WHERE pr."userId"=${q(owner)} AND p.type='personal' LIMIT 1;`);
   if (!ownerProject) throw new Error('owner has no personal project; inspect the project/project_relation tables');
   const ownerRelation = psql(`SELECT coalesce(role,'') FROM project_relation WHERE "projectId"=${q(ownerProject)} AND "userId"=${q(owner)} LIMIT 1;`);
-  console.log(`owner=${owner} personalProject=${ownerProject} relationRole=${ownerRelation || '(none)'}${DRY ? ' (dry run)' : ''}`);
+  console.log(`db=${DB} owner=${owner} personalProject=${ownerProject} relationRole=${ownerRelation || '(none)'}${DRY ? ' (dry run)' : ''}`);
   if (ownerRelation && ownerRelation !== 'project:personalOwner') {
     console.log(`  owner project relation is "${ownerRelation}", expected "project:personalOwner"`);
     if (!DRY) {
@@ -53,6 +64,20 @@ try {
   const hasUpdated = columns.includes('updatedAt');
 
   for (const name of NAMES) {
+    if (RECREATE) {
+      // Rename the corrupt workflow out of the way; sync.mjs will create a
+      // fresh one (ALLOW_NEW_WORKFLOW=1) with new version rows and rebuild
+      // every reference to its new id.
+      if (DRY) {
+        const found = psql(`SELECT id, name FROM workflow_entity WHERE name = ${q(name)};`);
+        console.log(`\n${name}: ${found ? 'would rename -> ' + name + ' (orphaned <date>)' : 'NOT FOUND'}`);
+        continue;
+      }
+      const renamed = psql(`UPDATE workflow_entity SET name = name || ' (orphaned ' || to_char(now(),'YYYY-MM-DD') || ')' WHERE name = ${q(name)} AND name NOT LIKE '% (orphaned %' RETURNING id, name;`);
+      console.log(`\n${name}: ${renamed ? 'renamed -> ' + renamed.split('\t')[1] + ' (' + renamed.split('\t')[0] + ')' : 'NOT FOUND / already orphaned'}`);
+      continue;
+    }
+
     const rows = psql(`
       SELECT w.id, w.name, coalesce(sw."projectId",''), coalesce(p.name,''), coalesce(p.type,''), coalesce(sw.role,'')
       FROM workflow_entity w
@@ -95,7 +120,9 @@ try {
     console.log(`  after:  project=${pid} ${pname} type=${ptype} role=${role}`);
   }
 
-  if (!DRY) console.log('\nDone. Re-run: node dev/sync.mjs');
+  if (!DRY) console.log(RECREATE
+    ? '\nDone. Re-run: node dev/sync.mjs — it will create fresh workflows and rebuild references.'
+    : '\nDone. Re-run: node dev/sync.mjs');
 } catch (e) {
   console.error('ERR', e.message);
   process.exit(1);

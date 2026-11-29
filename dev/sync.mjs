@@ -86,10 +86,22 @@ function docker(...args) {
   if (r.status !== 0) throw new Error((r.stderr || r.stdout || '').trim());
   return r.stdout.trim();
 }
+// Use the DB the n8n container is actually configured with. A restored copy in
+// another DB has the same workflow ids but stale version/ownership rows.
+function n8nDb() {
+  if (process.env.N8N_DB) return process.env.N8N_DB;
+  try {
+    const r = spawnSync('docker', ['exec', 'fastmart-n8n', 'printenv', 'DB_POSTGRESDB_DATABASE'], { encoding: 'utf8' });
+    const v = (r.stdout || '').trim();
+    if (r.status === 0 && v) return v;
+  } catch (e) {}
+  return 'fastmart_n8n';
+}
+const N8N_DB = n8nDb();
 function psql(query) {
   const r = spawnSync(
     'docker',
-    ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', 'fastmart_n8n', '-t', '-A', '-F', '\u0001'],
+    ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', N8N_DB, '-t', '-A', '-F', '\u0001'],
     { encoding: 'utf8', input: query },
   );
   if (r.status !== 0) throw new Error((r.stderr || 'psql failed').trim());
@@ -320,6 +332,7 @@ async function main() {
   const owner = ownerId();
   if (!owner) throw new Error('could not find the n8n owner user (set N8N_OWNER_ID)');
   process.env.N8N_OWNER_ID = owner;
+  console.log(`n8n db: ${N8N_DB}`);
   console.log(`n8n owner: ${owner}`);
 
   // staff-owned tables first (only MISSING tables/rows/settings are added —

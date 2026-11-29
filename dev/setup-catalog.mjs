@@ -19,8 +19,24 @@ const value = (name, fallback) => {
 };
 
 const CONTAINER = value('--container', process.env.PG_CONTAINER || 'fastmart-n8n-postgres');
-const DB = value('--db', process.env.PG_DATABASE || 'fastmart_n8n');
 const USER = value('--user', process.env.PG_USER || 'n8n');
+
+// The catalog must live in the database the Postgres credential uses (where
+// chat_memory_fastmart lives), which can differ from the n8n app DB. Detect it
+// instead of assuming fastmart_n8n: on production the credential is
+// "fastmart Postgres (fastmart_ai DB)".
+function queryDb(db, sql) {
+  const r = spawnSync('docker', ['exec', '-i', CONTAINER, 'psql', '-U', USER, '-d', db, '-t', '-A', '-c', sql], { encoding: 'utf8' });
+  return r.status === 0 ? (r.stdout || '').trim() : '';
+}
+function detectAiDb() {
+  for (const db of ['fastmart_ai', 'fastmart_n8n']) {
+    if (queryDb(db, "SELECT to_regclass('public.chat_memory_fastmart');")) return db;
+  }
+  if (queryDb('postgres', "SELECT 1 FROM pg_database WHERE datname='fastmart_ai';")) return 'fastmart_ai';
+  return 'fastmart_n8n';
+}
+const DB = value('--db', process.env.PG_DATABASE || detectAiDb());
 
 function psql(sql, { input, quiet = false } = {}) {
   const r = spawnSync('docker', ['exec', '-i', CONTAINER, 'psql', '-U', USER, '-d', DB, '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-F', '\u0001', '-c', sql], {
@@ -50,7 +66,7 @@ function verify() {
       (SELECT count(*) FROM catalog_terms),
       (SELECT count(*) FROM catalog_field_defs);`)
     .split('\u0001');
-  console.log(`products=${counts[0]} facets=${counts[1]} terms=${counts[2]} field_defs=${counts[3]}`);
+  console.log(`db=${DB} products=${counts[0]} facets=${counts[1]} terms=${counts[2]} field_defs=${counts[3]}`);
   const missing = psql(`SELECT count(*) FROM catalog_products WHERE embedding IS NULL;`);
   console.log('missing descriptive embeddings:', missing);
   const defs = psql(`SELECT field_key, field_label, value_count FROM catalog_field_defs ORDER BY field_key;`)

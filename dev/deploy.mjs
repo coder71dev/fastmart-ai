@@ -14,11 +14,24 @@ function docker(...args) {
   if (r.status !== 0) throw new Error(r.stderr || r.stdout);
   return r.stdout.trim();
 }
+// The n8n app DB is whatever the container is configured with, not a guess.
+// Production can use fastmart_ai while a restored copy sits in fastmart_n8n;
+// reading the wrong one produces stale version ids and bogus ownership rows.
+function n8nDb() {
+  if (process.env.N8N_DB) return process.env.N8N_DB;
+  try {
+    const r = spawnSync('docker', ['exec', 'fastmart-n8n', 'printenv', 'DB_POSTGRESDB_DATABASE'], { encoding: 'utf8' });
+    const v = (r.stdout || '').trim();
+    if (r.status === 0 && v) return v;
+  } catch (e) {}
+  return 'fastmart_n8n';
+}
+const N8N_DB = n8nDb();
 // The owner id differs per instance (local != VPS) and used to be hardcoded here —
 // which is what caused the 401 on deploy. Prefer an explicit N8N_OWNER_ID, else read
 // the global owner straight from n8n's DB.
 function psql(query) {
-  const r = spawnSync('docker', ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', 'fastmart_n8n', '-t', '-A', '-c', query], { encoding: 'utf8' });
+  const r = spawnSync('docker', ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', N8N_DB, '-t', '-A', '-c', query], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(r.stderr || 'psql failed');
   return (r.stdout || '').trim();
 }
@@ -35,7 +48,7 @@ function jwtSecret() {
 function ownerUser() {
   const psql = spawnSync(
     'docker',
-    ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', 'fastmart_n8n', '-t', '-A', '-F', '\u0001'],
+    ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', N8N_DB, '-t', '-A', '-F', '\u0001'],
     { encoding: 'utf8', input: `SELECT email, password, "mfaEnabled" FROM "user" WHERE id = '${OWNER_ID}';` },
   );
   if (psql.status !== 0) throw new Error(psql.stderr);
@@ -97,7 +110,7 @@ function quoteJson(s) {
 function reconcileGroups(wf, existingId) {
   const psqlRead = spawnSync(
     'docker',
-    ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', 'fastmart_n8n', '-t', '-A', '-F', '\u0001', '-c',
+    ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', N8N_DB, '-t', '-A', '-F', '\u0001', '-c',
       `SELECT "nodeGroups", nodes FROM workflow_entity WHERE id = '${existingId}';`],
     { encoding: 'utf8' },
   );
@@ -177,7 +190,7 @@ async function main() {
         if (rec) {
           const upd = spawnSync(
             'docker',
-            ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', 'fastmart_n8n', '-t', '-A', '-c',
+            ['exec', '-i', 'fastmart-n8n-postgres', 'psql', '-U', 'n8n', '-d', N8N_DB, '-t', '-A', '-c',
               `UPDATE workflow_entity SET "nodeGroups" = ${quoteJson(JSON.stringify(rec.groups))} WHERE id = '${id}';`],
             { encoding: 'utf8' },
           );

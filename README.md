@@ -275,6 +275,20 @@ node dev/fix-workflow-sharing.mjs --names specialist-cart
 node dev/sync.mjs
 ```
 
+If activation says `404 "Version not found"` (the workflow has a `versionId` but no version
+history), rename the corrupt workflow and let `sync.mjs` recreate it from the repo:
+
+```bash
+node dev/fix-workflow-sharing.mjs --names specialist-cart,tool-search-products,tool-read-cart --recreate
+STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs
+```
+
+**Database alignment.** `sync.mjs`/`deploy.mjs` read the n8n **app** DB from the n8n container
+(`DB_POSTGRESDB_DATABASE`), and `setup-catalog`/`sync-catalog` use the DB that contains
+`chat_memory_fastmart` (the PostgreSQL credential's DB). They can differ — production commonly
+uses `fastmart_ai` for the AI/catalog DB. Both print the DB they chose. Override with
+`N8N_DB=...` (app) or `--db ...` / `PG_DATABASE=...` (catalog).
+
 ---
 
 ## What's in here

@@ -34,8 +34,23 @@ const env = readEnv(ROOT + '.env');
 const STORE = (opt('--store', process.env.STORE_BASE_URL || env.STORE_BASE_URL || 'http://fastmart-pro.test')).replace(/\/+$/, '');
 const WEBHOOK = opt('--webhook', process.env.CATALOG_INDEX_URL || 'http://localhost:5678/webhook/catalog-index');
 const CONTAINER = opt('--container', process.env.PG_CONTAINER || 'fastmart-n8n-postgres');
-const DB = opt('--db', process.env.PG_DATABASE || 'fastmart_n8n');
 const PGUSER = opt('--user', process.env.PG_USER || 'n8n');
+
+// The catalog lives in the Postgres credential's DB (where chat_memory_fastmart
+// lives), which can be fastmart_ai on production even when the n8n app DB is
+// fastmart_n8n. Detect it; --db / PG_DATABASE still override.
+function queryDb(db, sql) {
+  const r = spawnSync('docker', ['exec', '-i', CONTAINER, 'psql', '-U', PGUSER, '-d', db, '-t', '-A', '-c', sql], { encoding: 'utf8' });
+  return r.status === 0 ? (r.stdout || '').trim() : '';
+}
+function detectAiDb() {
+  for (const db of ['fastmart_ai', 'fastmart_n8n']) {
+    if (queryDb(db, "SELECT to_regclass('public.chat_memory_fastmart');")) return db;
+  }
+  if (queryDb('postgres', "SELECT 1 FROM pg_database WHERE datname='fastmart_ai';")) return 'fastmart_ai';
+  return 'fastmart_n8n';
+}
+const DB = opt('--db', process.env.PG_DATABASE || env.PG_DATABASE || detectAiDb());
 const CONCURRENCY = Math.max(1, Math.min(16, parseInt(opt('--concurrency', '8'), 10) || 8));
 const BATCH = Math.max(1, Math.min(50, parseInt(opt('--batch', '25'), 10) || 25));
 const LIMIT = parseInt(opt('--limit', '0'), 10) || 0;
