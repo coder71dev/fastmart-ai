@@ -59,16 +59,16 @@ const PG_CRED_NAME = process.env.PG_CRED_NAME || credConfig.PG_CRED_NAME || 'fas
 const PG_CRED_ID = process.env.PG_CRED_ID || credConfig.PG_CRED_ID || 'EsaKbJSqeQFEMuwd';
 const PG_CRED = { id: PG_CRED_ID, name: PG_CRED_NAME };
 
-// The 5 real workflow ids this logs — agent-chat + its 4 specialists. These
-// are THIS instance's real ids (resolved live 2026-10-22 via search_workflows),
-// not portable literals — if this is ever deployed to a different instance,
-// fold this lookup into sync.mjs's existing by-name resolution instead.
-const WORKFLOW_IDS = [
-  'oAlPFsGVYAlhZami', // agent-chat (prod webhook)
-  'DQ39wgxL370oX15x', // specialist-product-discovery
-  '1epRnYl6wTXaIxMf', // specialist-cart
-  'TMlk5KZqAZB5ysy7', // specialist-orders
-  '84zzrn7RoIof8lhC', // specialist-support
+// The 5 workflow NAMES this logs — agent-chat + its 4 specialists. Resolve
+// them by name at query time, never by id: when n8n recreates a workflow
+// (archive/recreate, delete+recreate, a new deploy), its id changes but its
+// name does not. Hardcoded ids silently stop seeing new executions.
+const WORKFLOW_NAMES = [
+  'agent-chat (prod webhook)',
+  'specialist-product-discovery',
+  'specialist-cart',
+  'specialist-orders',
+  'specialist-support',
 ];
 
 // Optional Google Sheets copy of every new log row. Postgres stays the source
@@ -148,11 +148,18 @@ UPDATE token_cost_log c
 `.trim();
 
 const READ_SQL = `
-SELECT e.id, e.mode, e."workflowId", e.status, e."startedAt", e."stoppedAt", ed.data
+WITH current AS (
+  SELECT DISTINCT ON (name) id, name
+  FROM workflow_entity
+  WHERE name IN (${WORKFLOW_NAMES.map((n) => `'${n.replace(/'/g, "''")}'`).join(',')})
+    AND COALESCE("isArchived", false) = false
+  ORDER BY name, "updatedAt" DESC
+)
+SELECT e.id, e.mode, e."workflowId", w.name AS workflow_name, e.status, e."startedAt", e."stoppedAt", ed.data
 FROM execution_entity e
+JOIN current w ON w.id = e."workflowId"
 JOIN execution_data ed ON ed."executionId" = e.id
-WHERE e."workflowId" = ANY(ARRAY[${WORKFLOW_IDS.map((w) => `'${w}'`).join(',')}])
-  AND NOT EXISTS (SELECT 1 FROM token_cost_log t WHERE t.execution_id = e.id)
+WHERE NOT EXISTS (SELECT 1 FROM token_cost_log t WHERE t.execution_id = e.id)
 ORDER BY e.id ASC
 LIMIT 50
 `.trim();
@@ -246,7 +253,7 @@ for (const item of $input.all()) {
     out.push({ json: {
       execution_id: row.id,
       parent_execution_id: (root && root.parentExecution && root.parentExecution.executionId) ? Number(root.parentExecution.executionId) : null,
-      workflow_name: row.workflowId,
+      workflow_name: row.workflow_name || row.workflowId,
       mode: row.mode,
       status: row.status,
       started_at: row.startedAt,
@@ -597,7 +604,7 @@ const wf = {
 fs.writeFileSync(`${OUT}/tokenCostLog.json`, JSON.stringify(wf, null, 2));
 console.log('built tokenCostLog.json');
 console.log('pg cred:', PG_CRED.name, `(${PG_CRED.id})`);
-console.log('tracking workflows:', WORKFLOW_IDS.join(', '));
+console.log('tracking workflows:', WORKFLOW_NAMES.join(', '));
 console.log(SHEET_URL
   ? `google sheet: ${SHEET_URL} (one YYYY-MM tab per month) via ${SHEETS_CRED.name} (${SHEETS_CRED.id})`
   : 'google sheet: OFF - set TOKEN_SHEET_URL (env or .n8n-credentials.json) to also append each row to a Sheet');
