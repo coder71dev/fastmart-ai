@@ -56,6 +56,10 @@ services:
       - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Asia/Dhaka}
       - TZ=${TZ:-Asia/Dhaka}
       - STORE_BASE_URL=${STORE_BASE_URL:-https://example.com}
+      # Optional signed push of per-execution token usage to perfecto-ai-ops.
+      # The token-cost-log workflow reads these from $env at runtime.
+      - AIOPS_WEBHOOK_URL=${AIOPS_WEBHOOK_URL:-}
+      - AIOPS_WEBHOOK_SECRET=${AIOPS_WEBHOOK_SECRET:-}
       - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
       # ===== n8n Assistant (instance-ai module) =====
       # Model: any OpenAI-compatible endpoint. Defaults to Command Code's gateway.

@@ -291,6 +291,18 @@ uses `fastmart_ai` for the AI/catalog DB. Both print the DB they chose. Override
 
 ---
 
+## Push token usage to perfecto-ai-ops
+
+The token log runs inside n8n and already has the exact per-execution tokens and cost. To send them to perfecto-ai-ops over HTTP (so AI OPS does not need the n8n Postgres):
+
+1. On the AI OPS instance: `php artisan aiops:setup-token-push`. It prints `AIOPS_WEBHOOK_URL` and `AIOPS_WEBHOOK_SECRET`.
+2. Put both in this app's `.env`, then recreate n8n (`docker compose up -d --force-recreate n8n`) so the container sees them.
+3. Rebuild + deploy the workflow: `node dev/build-token-cost-log.mjs && node dev/deploy.mjs dev/out/tokenCostLog.json`.
+
+Each newly inserted `token_cost_log` row is POSTed as a signed `usage.recorded` event; AI OPS resolves the model name, records the tokens/cost, and updates its daily rollup. The webhook dedupes by `token-log-<execution_id>`, so retries cannot double-count. If either env value is empty, the push is skipped and Postgres (and the optional Sheet) keep working unchanged.
+
+> The URL must be reachable from the n8n host. For the live n8n at `ai.perfectobd.com`, use the public AI OPS URL, not `localhost`.
+
 ## What's in here
 
 | File | What it is |
@@ -317,7 +329,7 @@ uses `fastmart_ai` for the AI/catalog DB. Both print the DB they chose. Override
 | `dev/eval-harness.mjs` | Eval battery — 14 test cases (`--group hitl` for the human-in-the-loop ones) |
 | `dev/prod-bench.mjs` | Latency and token cost benchmark |
 | `dev/model-config.mjs` | Swap models without editing workflow code |
-| `dev/build-token-cost-log.mjs` | Builds the `token-cost-log` workflow — real tokens + cost per chat execution, into the `token_cost_log` table. Set `TOKEN_SHEET_URL` in `.n8n-credentials.json` to also append each new row to a Google Sheet (one `YYYY-MM` tab per month, created automatically, headers = the table's column names); deploy with `node dev/build-token-cost-log.mjs && node dev/deploy.mjs dev/out/tokenCostLog.json` |
+| `dev/build-token-cost-log.mjs` | Builds the `token-cost-log` workflow — real tokens + cost per chat execution, into the `token_cost_log` table. Set `AIOPS_WEBHOOK_URL` + `AIOPS_WEBHOOK_SECRET` to also POST each new row to perfecto-ai-ops as a signed `usage.recorded` event. Set `TOKEN_SHEET_URL` in `.n8n-credentials.json` to also append each new row to a Google Sheet (one `YYYY-MM` tab per month, created automatically, headers = the table's column names); deploy with `node dev/build-token-cost-log.mjs && node dev/deploy.mjs dev/out/tokenCostLog.json` |
 | `perfecto-ai-demo.html` | Standalone chat SPA — one file, no build |
 | `PLAN.md` | Full build history |
 
@@ -336,6 +348,8 @@ uses `fastmart_ai` for the AI/catalog DB. Both print the DB they chose. Override
 | `N8N_ENCRYPTION_KEY` | Encrypts n8n credentials — set once, never change | *(required)* |
 | `POSTGRES_PASSWORD` | n8n's database password — set once, never change | *(required)* |
 | `N8N_INSTANCE_AI_MODEL_API_KEY` | Model provider API key — the provider depends on `N8N_INSTANCE_AI_MODEL_URL` | *(required)* |
+| `AIOPS_WEBHOOK_URL` | perfecto-ai-ops webhook URL printed by `php artisan aiops:setup-token-push` | *(optional)* |
+| `AIOPS_WEBHOOK_SECRET` | Signing secret for that webhook | *(optional)* |
 
 The `custom/` prefix on the model id (`N8N_INSTANCE_AI_MODEL`) selects the provider. n8n splits the id at the first `/`, uses the head as a provider name and sends **only the part after the slash** to the endpoint — `custom/gemini-3.5-flash-lite` reaches the model server as `gemini-3.5-flash-lite`.
 

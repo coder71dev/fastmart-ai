@@ -84,6 +84,11 @@ const WORKFLOW_IDS = [
 // token_cost_log column names, plus a Summary tab. So rows go to the month tab
 // of their own started_at (Asia/Dhaka, the instance's GENERIC_TIMEZONE), with
 // the raw column names, and the tab is created on the first run of a month.
+// Optional AI OPS push: set AIOPS_WEBHOOK_URL + AIOPS_WEBHOOK_SECRET (from
+// `php artisan aiops:setup-token-push` on the AI OPS instance) in the n8n
+// .env and recreate n8n. Each inserted row is then POSTed to AI OPS as a
+// signed usage.recorded event. Unset either value and the push is skipped;
+// Postgres and the Sheet keep working unchanged.
 const SHEET_URL = process.env.TOKEN_SHEET_URL || credConfig.TOKEN_SHEET_URL || '';
 const SHEET_COLUMNS = ['execution_id', 'parent_execution_id', 'workflow_name', 'mode', 'status', 'started_at', 'stopped_at', 'provider', 'model', 'input_tokens', 'cached_tokens', 'output_tokens', 'total_tokens', 'cost_usd'];
 const SHEETS_CRED = {
@@ -111,10 +116,15 @@ CREATE TABLE IF NOT EXISTS token_cost_log (
   output_tokens        INTEGER,
   total_tokens         INTEGER,
   cost_usd             NUMERIC(10,6),
+  user_id              TEXT,
+  conversation_id      TEXT,
   logged_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE token_cost_log ADD COLUMN IF NOT EXISTS user_id TEXT;
+ALTER TABLE token_cost_log ADD COLUMN IF NOT EXISTS conversation_id TEXT;
 CREATE INDEX IF NOT EXISTS token_cost_log_started_at_idx ON token_cost_log (started_at);
 CREATE INDEX IF NOT EXISTS token_cost_log_parent_idx ON token_cost_log (parent_execution_id);
+CREATE INDEX IF NOT EXISTS token_cost_log_user_idx ON token_cost_log (user_id, started_at);
 `.trim();
 
 const CLEANUP_SQL = `
@@ -122,6 +132,19 @@ DELETE FROM token_cost_log
  WHERE started_at IS NOT NULL AND started_at < now() - interval '30 days';
 DELETE FROM token_cost_log
  WHERE started_at IS NULL AND logged_at < now() - interval '30 days';
+`.trim();
+
+// Specialist executions run in their own n8n execution, so their own run data
+// has no Prepare Input. Once the parent agent-chat row is inserted, copy the
+// session identity down to every child row that is still missing it.
+const BACKFILL_SESSION_SQL = `
+UPDATE token_cost_log c
+   SET user_id = p.user_id,
+       conversation_id = p.conversation_id
+  FROM token_cost_log p
+ WHERE c.parent_execution_id = p.execution_id
+   AND c.user_id IS NULL
+   AND p.user_id IS NOT NULL;
 `.trim();
 
 const READ_SQL = `
@@ -146,7 +169,11 @@ LIMIT 50
 // protection (a reference that points back into its own expansion resolves
 // to undefined instead of recursing forever).
 const EXTRACT_CODE = `
-const PRICING = { 'gemini-3.5-flash-lite': { in: 0.30, cached: 0.03, out: 2.50 } };
+// Pricing: per 1M tokens, matching the AI OPS ai_models registry row for
+// gemini-3.5-flash-lite (0.0001 / 0.0004 per 1K). The AI OPS connector trusts
+// cost_usd when present, so this must agree with the registry or the report's
+// "token value" and its reprice command disagree.
+const PRICING = { 'gemini-3.5-flash-lite': { in: 0.10, cached: 0.01, out: 0.40 } };
 function resolve(table) {
   const memo = new Map();
   function res(v) {
@@ -188,7 +215,7 @@ for (const item of $input.all()) {
       if (t) { inTok += Number(t['llm.tokens.in']) || 0; outTok += Number(t['llm.tokens.out']) || 0; }
     }
     let provider = 'unknown', model = null;
-    if (runData['Gemini Model']) { provider = 'gemini'; model = ($env.GEMINI_MODEL_LABEL || 'gemini-3.5-flash-lite'); }
+    if (runData['Gemini Model']) { provider = 'gemini'; model = ($env.GEMINI_MODEL_LABEL || 'gemini-3.5-flash-lite').replace(/^models\//, ''); }
     else if (runData['Google Gemini Chat Model']) { provider = 'gemini'; model = 'gemini (legacy node)'; }
     else if (runData['OpenAI Chat Model']) { provider = 'commandcode'; model = 'deepseek-v4.1-flash'; }
     try {
@@ -197,6 +224,18 @@ for (const item of $input.all()) {
       if (um && um.input_token_details && um.input_token_details.cache_read != null) cachedTok = Number(um.input_token_details.cache_read);
     } catch (err) {}
     const totalTok = inTok + outTok;
+    // The agent-chat execution carries the caller's identity in Prepare Input.
+    // Specialist executions have their own id; the Backfill Parent Session node
+    // copies these values down from the parent agent-chat row.
+    let sessionUserId = null, sessionConversationId = null;
+    try {
+      const prep = runData['Prepare Input'] && runData['Prepare Input'][0];
+      const pj = prep && prep.data && prep.data.main && prep.data.main[0] && prep.data.main[0][0] && prep.data.main[0][0].json;
+      if (pj) {
+        sessionUserId = pj.userId ? String(pj.userId) : null;
+        sessionConversationId = pj.conversationId ? String(pj.conversationId) : null;
+      }
+    } catch (err) {}
     let cost = null;
     const p = PRICING[model];
     if (p) {
@@ -219,10 +258,59 @@ for (const item of $input.all()) {
       output_tokens: outTok,
       total_tokens: totalTok,
       cost_usd: cost,
+      user_id: sessionUserId,
+      conversation_id: sessionConversationId,
     } });
   } catch (err) {
     continue; // this row's shape surprised the extractor - skip it, not inserted, retried next run
   }
+}
+return out;
+`.trim();
+
+// Per-row push to perfecto-ai-ops. The token log itself stays the source of
+// truth; this is only a delivery path so AI OPS does not need the n8n
+// Postgres. The webhook verifies an HMAC-SHA256 of the exact raw body and
+// dedupes by event_id, so a retried batch can never double-count. A missing
+// AIOPS_WEBHOOK_URL/SECRET pair simply skips the push (Postgres + Sheet keep
+// working unchanged).
+const PUSH_CODE = `
+const crypto = require('crypto');
+const url = $env.AIOPS_WEBHOOK_URL || '';
+const secret = $env.AIOPS_WEBHOOK_SECRET || '';
+if (!url || !secret) return [];
+const out = [];
+for (const item of $input.all()) {
+  const r = item.json || {};
+  if (r.execution_id == null) continue;
+  const payload = {
+    event_id: 'token-log-' + r.execution_id,
+    event_type: 'usage.recorded',
+    data: {
+      app: 'fastmart-ai',
+      usage: {
+        external_id: String(r.execution_id),
+        parent_external_id: r.parent_execution_id == null ? null : String(r.parent_execution_id),
+        tokens_in: Number(r.input_tokens || 0),
+        tokens_out: Number(r.output_tokens || 0),
+        cost_usd: r.cost_usd == null ? null : Number(r.cost_usd),
+        occurred_at: r.started_at || null,
+        model: r.model || null,
+        provider: r.provider || null,
+        workflow_name: r.workflow_name || null,
+        user_id: r.user_id || null,
+        conversation_id: r.conversation_id || null,
+      },
+    },
+  };
+  const body = JSON.stringify(payload);
+  out.push({
+    json: {
+      url,
+      body,
+      signature: crypto.createHmac('sha256', secret).update(body).digest('hex'),
+    },
+  });
 }
 return out;
 `.trim();
@@ -303,6 +391,8 @@ nodes.push(
           output_tokens: '={{ $json.output_tokens }}',
           total_tokens: '={{ $json.total_tokens }}',
           cost_usd: '={{ $json.cost_usd }}',
+          user_id: '={{ $json.user_id }}',
+          conversation_id: '={{ $json.conversation_id }}',
         },
       },
       options: { skipOnConflict: true },
@@ -314,12 +404,69 @@ nodes.push(
     credentials: { postgres: PG_CRED },
   }),
 );
+nodes.push(
+  node({
+    parameters: { mode: 'runOnceForAllItems', language: 'javaScript', jsCode: PUSH_CODE },
+    name: 'Build Push Payload',
+    type: 'n8n-nodes-base.code',
+    typeVersion: 2,
+    position: pos(1020, -160),
+  }),
+);
+nodes.push(
+  node({
+    parameters: {
+      method: 'POST',
+      url: '={{ $json.url }}',
+      sendHeaders: true,
+      specifyHeaders: 'keypair',
+      headerParameters: {
+        parameters: [
+          { name: 'Content-Type', value: 'application/json' },
+          { name: 'X-Signature', value: '={{ $json.signature }}' },
+        ],
+      },
+      sendBody: true,
+      contentType: 'raw',
+      rawContentType: 'application/json',
+      body: '={{ $json.body }}',
+      options: {
+        response: { response: { neverError: true, responseFormat: 'text', outputPropertyName: 'data' } },
+      },
+    },
+    name: 'Push To AI Ops',
+    type: 'n8n-nodes-base.httpRequest',
+    typeVersion: 4.2,
+    position: pos(1240, -160),
+    onError: 'continueRegularOutput',
+    retryOnFail: true,
+    maxTries: 3,
+    waitBetweenTries: 5000,
+  }),
+);
+nodes.push(
+  node({
+    // Child specialist rows inherit the agent-chat session after the parent row
+    // exists. Idempotent: only rows still missing user_id are touched.
+    parameters: { operation: 'executeQuery', query: BACKFILL_SESSION_SQL, options: {} },
+    name: 'Backfill Parent Session',
+    type: 'n8n-nodes-base.postgres',
+    typeVersion: 2.7,
+    position: pos(990, 0),
+    credentials: { postgres: PG_CRED },
+  }),
+);
 
 connections['Schedule Trigger'] = { main: [[{ node: 'Ensure Table', type: 'main', index: 0 }]] };
 connections['Ensure Table'] = { main: [[{ node: 'Cleanup Old Rows', type: 'main', index: 0 }]] };
 connections['Cleanup Old Rows'] = { main: [[{ node: 'Read New Executions', type: 'main', index: 0 }]] };
 connections['Read New Executions'] = { main: [[{ node: 'Extract Tokens + Cost', type: 'main', index: 0 }]] };
 connections['Extract Tokens + Cost'] = { main: [[{ node: 'Insert Log Row', type: 'main', index: 0 }]] };
+connections['Insert Log Row'] = { main: [[
+  { node: 'Backfill Parent Session', type: 'main', index: 0 },
+  { node: 'Build Push Payload', type: 'main', index: 0 },
+]] };
+connections['Build Push Payload'] = { main: [[{ node: 'Push To AI Ops', type: 'main', index: 0 }]] };
 
 // Sheet copy: one group per month tab (YYYY-MM of started_at in Dhaka), so a
 // batch that crosses midnight at a month change still lands each row in its
@@ -432,7 +579,7 @@ if (SHEET_URL) {
       credentials: { googleSheetsOAuth2Api: SHEETS_CRED },
     }),
   );
-  connections['Insert Log Row'] = { main: [[{ node: 'Group By Month', type: 'main', index: 0 }]] };
+  connections['Backfill Parent Session'] = { main: [[{ node: 'Group By Month', type: 'main', index: 0 }]] };
   connections['Group By Month'] = { main: [[{ node: 'Each Month', type: 'main', index: 0 }]] };
   // splitInBatches v3: output 0 = done, output 1 = next batch
   connections['Each Month'] = { main: [[], [{ node: 'Create Month Tab', type: 'main', index: 0 }]] };

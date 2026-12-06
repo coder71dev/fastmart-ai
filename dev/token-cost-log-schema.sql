@@ -29,8 +29,14 @@ CREATE TABLE IF NOT EXISTS token_cost_log (
   output_tokens        INTEGER,
   total_tokens         INTEGER,
   cost_usd             NUMERIC(10,6),
+  user_id              TEXT,
+  conversation_id      TEXT,
   logged_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE token_cost_log ADD COLUMN IF NOT EXISTS user_id TEXT;
+ALTER TABLE token_cost_log ADD COLUMN IF NOT EXISTS conversation_id TEXT;
+
 CREATE INDEX IF NOT EXISTS token_cost_log_started_at_idx ON token_cost_log (started_at);
 CREATE INDEX IF NOT EXISTS token_cost_log_parent_idx ON token_cost_log (parent_execution_id);
+CREATE INDEX IF NOT EXISTS token_cost_log_user_idx ON token_cost_log (user_id, started_at);
