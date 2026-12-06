@@ -256,6 +256,10 @@ async function main() {
     let id, resp;
     if (found) {
       id = found.id;
+      // n8n 3.x archives workflows and refuses PATCH on an archived row.
+      try {
+        psql(`UPDATE workflow_entity SET "isArchived" = false, "updatedAt" = now() WHERE id = ${sqlStr(id)} AND "isArchived" IS TRUE;`);
+      } catch (e) { console.log('  WARN: could not clear archived flag: ' + e.message); }
       let attempt = await api('PATCH', `/workflows/${id}`, wf);
       // A stale canvas group makes n8n reject the PATCH with 400. Repair the
       // stored group in place, then retry once — otherwise the workflow can
