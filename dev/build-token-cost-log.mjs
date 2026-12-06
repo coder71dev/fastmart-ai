@@ -222,7 +222,7 @@ for (const item of $input.all()) {
       if (t) { inTok += Number(t['llm.tokens.in']) || 0; outTok += Number(t['llm.tokens.out']) || 0; }
     }
     let provider = 'unknown', model = null;
-    if (runData['Gemini Model']) { provider = 'gemini'; model = ($env.GEMINI_MODEL_LABEL || 'gemini-3.5-flash-lite').replace(/^models\//, ''); }
+    if (runData['Gemini Model']) { provider = 'gemini'; model = ($env.GEMINI_MODEL_LABEL || 'gemini-3.5-flash-lite').replace(/^models\\//, ''); }
     else if (runData['Google Gemini Chat Model']) { provider = 'gemini'; model = 'gemini (legacy node)'; }
     else if (runData['OpenAI Chat Model']) { provider = 'commandcode'; model = 'deepseek-v4.1-flash'; }
     try {
