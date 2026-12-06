@@ -4,6 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Perfecto BD — AI Shopping Assistant</title>
+    <!-- Local test wiring: local store + local n8n webhook + local webhook JWT. -->
+    <script>
+      window.__PERFECTO_STORE_BASE = "http://fastmart-pro.test";
+      window.__PERFECTO_N8N_CHAT_WEBHOOK = "http://localhost:5678/webhook/spike/agent-chat";
+      window.__PERFECTO_N8N_AUTH_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwZXJmZWN0by13aWRnZXQiLCJpYXQiOjE3OTY0NjEyNDgsImV4cCI6MTgyNzk5NzI0OH0.XYBxxss9_cyRq08HKjmUA_V4Uq5nyxJBz_b8G5-WoxQ";
+    </script>
     <meta
       name="description"
       content="Perfecto BD AI Shopping Assistant: conversational product discovery backed by an n8n agent and the live Perfecto store API."
@@ -809,6 +815,35 @@
                       </div>
                     </div>
 
+                    <!-- checkout: the storefront handoff. The demo turns this into a
+                         real order (login/signup merges the chat guest cart, address,
+                         order_source=AI_CHAT); a live storefront replaces the demo
+                         login/address steps with its own customer session. -->
+                    <div x-show="b.type === 'checkout'" class="overflow-hidden rounded-2xl border border-clay/40 bg-white" x-cloak>
+                      <div class="flex items-center justify-between border-b border-sand px-3 py-2.5">
+                        <p class="text-[10px] uppercase tracking-wider text-ink/40">Ready to checkout</p>
+                        <span class="rounded-full bg-moss/10 px-2 py-0.5 text-[10px] font-semibold text-moss">AI_CHAT</span>
+                      </div>
+                      <template x-for="it in (b.items || [])" :key="it.key">
+                        <div class="flex items-center gap-3 border-b border-sand px-3 py-2">
+                          <div class="min-w-0 flex-1">
+                            <p class="truncate text-[13px] font-semibold" x-text="it.name"></p>
+                            <p class="text-[11px] text-ink/45" x-text="it.variant_name || ''"></p>
+                          </div>
+                          <span class="text-[12px] text-ink/55" x-text="'× ' + it.quantity"></span>
+                          <span class="text-[13px] font-semibold" x-text="money(it.price * it.quantity)"></span>
+                        </div>
+                      </template>
+                      <div class="flex items-center justify-between bg-cream/70 px-3 py-3">
+                        <span class="text-[12px] text-ink/55" x-text="(b.count || 0) + ' item(s)'"></span>
+                        <span class="font-display text-base" x-text="money(b.total)"></span>
+                      </div>
+                      <div class="px-3 pb-3">
+                        <button @click="openCheckout(b)" :disabled="typing" class="w-full rounded-full bg-clay py-2.5 text-[12px] font-semibold text-cream transition hover:bg-clayd disabled:opacity-40">Continue to checkout</button>
+                        <p class="mt-1.5 text-center text-[10px] text-ink/40">Demo store integration · the order is tagged AI_CHAT</p>
+                      </div>
+                    </div>
+
                     <!-- order-status: every b.order.* access below uses "?." because Alpine
                          evaluates ALL blocks' bindings on every render regardless of x-show -
                          a message with a product-grid/carousel block (b.order undefined) was
@@ -1034,6 +1069,73 @@
         </div>
       </section>
 
+      <!-- ══════════ DEMO CHECKOUT (reference storefront integration) ══════════ -->
+      <div x-show="checkoutOpen" x-cloak class="fixed inset-0 z-[70] flex items-end justify-center bg-ink/50 p-0 sm:items-center sm:p-4" @click.self="closeCheckout()">
+        <div class="max-h-[92vh] w-full overflow-y-auto rounded-t-3xl bg-cream p-4 shadow-soft sm:max-w-md sm:rounded-3xl sm:p-5">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <p class="text-[10px] uppercase tracking-wider text-ink/40">Checkout</p>
+              <h2 class="font-display text-xl">Complete your order</h2>
+            </div>
+            <button @click="closeCheckout()" class="rounded-full border border-sand px-2.5 py-1 text-[12px] text-ink/50">Close</button>
+          </div>
+
+          <div x-show="checkoutBlock" class="mt-3 overflow-hidden rounded-2xl border border-sand bg-white">
+            <template x-for="it in (checkoutBlock?.items || [])" :key="it.key">
+              <div class="flex items-center gap-3 border-b border-sand px-3 py-2">
+                <div class="min-w-0 flex-1">
+                  <p class="truncate text-[12px] font-semibold" x-text="it.name"></p>
+                  <p class="text-[11px] text-ink/45" x-text="it.variant_name || ''"></p>
+                </div>
+                <span class="text-[11px] text-ink/55" x-text="'× ' + it.quantity"></span>
+                <span class="text-[12px] font-semibold" x-text="money(it.price * it.quantity)"></span>
+              </div>
+            </template>
+            <div class="flex justify-between px-3 py-2.5 text-[12px]"><span class="text-ink/55">Chat cart</span><span class="font-display text-base" x-text="money(checkoutBlock?.total || 0)"></span></div>
+          </div>
+
+          <p x-show="checkoutError" class="mt-3 rounded-xl bg-clay/10 px-3 py-2 text-[12px] text-clay" x-text="checkoutError"></p>
+
+          <div x-show="checkoutOrder" class="mt-4 rounded-2xl border border-moss/30 bg-moss/5 p-4">
+            <p class="text-[10px] uppercase tracking-wider text-moss">Order placed</p>
+            <p class="mt-1 font-display text-lg">Order #<span x-text="checkoutOrder?.order_id || checkoutOrder?.combined_order_id"></span></p>
+            <p class="mt-1 text-[12px] text-ink/60">Tagged <strong>AI_CHAT</strong> and sent to the store. It will appear in the AI OPS orders report after the next pull.</p>
+            <button @click="closeCheckout()" class="mt-3 w-full rounded-full bg-ink py-2.5 text-[12px] font-semibold text-cream">Done</button>
+          </div>
+
+          <form x-show="!checkoutOrder && checkoutMode === 'shipping'" @submit.prevent="placeOrder()" class="mt-4 space-y-2.5">
+            <p class="text-[12px] text-ink/60">Guest checkout — no account needed. Cash on delivery.</p>
+            <input x-model="shipping.name" type="text" required placeholder="Full name" class="w-full rounded-xl border border-sand bg-white px-3 py-2.5 text-[13px]" />
+            <input x-model="shipping.phone" type="tel" required placeholder="Phone (01XXXXXXXXX)" class="w-full rounded-xl border border-sand bg-white px-3 py-2.5 text-[13px]" />
+            <textarea x-model="shipping.address" required minlength="10" rows="2" placeholder="Full address (house, road, landmark)" class="w-full resize-none rounded-xl border border-sand bg-white px-3 py-2.5 text-[13px]"></textarea>
+            <div class="grid grid-cols-2 gap-2">
+              <select x-model="shipping.country_id" @change="loadStates()" class="rounded-xl border border-sand bg-white px-2.5 py-2.5 text-[12px]">
+                <template x-for="c in countries" :key="c.id"><option :value="String(c.id)" x-text="c.name"></option></template>
+              </select>
+              <select x-model="shipping.state_id" @change="loadCities()" class="rounded-xl border border-sand bg-white px-2.5 py-2.5 text-[12px]">
+                <template x-for="s in states" :key="s.id"><option :value="String(s.id)" x-text="s.name"></option></template>
+              </select>
+              <select x-model="shipping.city_id" @change="loadAreas()" class="rounded-xl border border-sand bg-white px-2.5 py-2.5 text-[12px]">
+                <template x-for="c in cities" :key="c.id"><option :value="String(c.id)" x-text="c.name"></option></template>
+              </select>
+              <select x-model="shipping.area_id" class="rounded-xl border border-sand bg-white px-2.5 py-2.5 text-[12px]">
+                <template x-for="a in areas" :key="a.id"><option :value="String(a.id)" x-text="a.name"></option></template>
+              </select>
+            </div>
+            <input x-model="shipping.postal_code" type="text" placeholder="Postal code (optional)" class="w-full rounded-xl border border-sand bg-white px-3 py-2.5 text-[13px]" />
+            <p class="text-[11px] text-ink/45">We’ll send a one-time code to your phone, then place the order tagged <strong>AI_CHAT</strong>.</p>
+            <button type="submit" :disabled="checkoutBusy" class="w-full rounded-full bg-clay py-2.5 text-[12px] font-semibold text-cream disabled:opacity-40" x-text="checkoutBusy ? 'Sending code…' : 'Continue to verify'"></button>
+          </form>
+
+          <form x-show="!checkoutOrder && checkoutMode === 'otp'" @submit.prevent="verifyGuestCode()" class="mt-4 space-y-2.5">
+            <p class="text-[12px] text-ink/60">Enter the verification code sent to <strong x-text="shipping.phone"></strong>.</p>
+            <input x-model="guestOtp" inputmode="numeric" autocomplete="one-time-code" required placeholder="6-digit code" class="w-full rounded-xl border border-sand bg-white px-3 py-2.5 text-[13px] tracking-widest" />
+            <button type="submit" :disabled="checkoutBusy" class="w-full rounded-full bg-clay py-2.5 text-[12px] font-semibold text-cream disabled:opacity-40" x-text="checkoutBusy ? 'Verifying…' : 'Verify and place order'"></button>
+            <button type="button" @click="checkoutMode = 'shipping'" class="w-full rounded-full border border-sand bg-white py-2 text-[11px] text-ink/60">Back</button>
+          </form>
+        </div>
+      </div>
+
       <div x-show="toast" x-transition class="fixed bottom-24 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-ink px-4 py-2.5 text-sm text-cream shadow-soft" x-text="toast"></div>
     </div>
 
@@ -1067,9 +1169,10 @@
          IMAGES — the API returns RELATIVE paths (`uploads/all/x.jpg`); they are absolutized
            here. Anything missing/broken falls back to an inline placeholder.
 
-         Block shapes (only product-grid + cart-table ship today; the rest are forward-
+         Block shapes (product-grid, cart-table and checkout ship today; the rest are forward-
          compatible renderings of the widget's union, all defensive):
            product-grid|product-carousel {products:[card]}   cart-table {items:[...],total,count}
+           checkout {items:[...],total,count,order_source,ai_session_id,ai_conversation_id}
            comparison {items,rows}   category-carousel {categories}   rich-text {text}
            info-cards {cards}        chips {chips}
            routine {morning:[{step,role,product:card}], night:[...]}   (replaces product-grid on a
@@ -1299,6 +1402,18 @@
             count: Number(b.count) || items.reduce((s, i) => s + i.quantity, 0),
           };
         }
+        if (t === "checkout") {
+          const items = normCartItems(b.items);
+          return {
+            type: t,
+            items,
+            total: Number(b.total) || items.reduce((s, i) => s + i.price * i.quantity, 0),
+            count: Number(b.count) || items.reduce((s, i) => s + i.quantity, 0),
+            order_source: b.order_source || "AI_CHAT",
+            ai_session_id: b.ai_session_id || "",
+            ai_conversation_id: b.ai_conversation_id || "",
+          };
+        }
         if (t === "order-status") {
           const o = b.order && typeof b.order === "object" ? b.order : b;
           if (!o || !o.code) return null;
@@ -1465,6 +1580,25 @@
           cart: [],
           cartOpen: false,
 
+          /* ── checkout (reference storefront integration) ── */
+          checkoutOpen: false,
+          checkoutBlock: null,
+          checkoutBusy: false,
+          checkoutError: "",
+          checkoutOrder: null,
+          checkoutMode: "shipping", // shipping | otp | order
+          guestOtp: "",
+          authMode: "login", // login | signup
+          storeToken: "",
+          storeUser: null,
+          login: { email: "", password: "" },
+          signup: { name: "", email: "", password: "" },
+          shipping: { name: "", phone: "", address: "", country_id: "", state_id: "", city_id: "", area_id: "", postal_code: "" },
+          countries: [],
+          states: [],
+          cities: [],
+          areas: [],
+
           /* ── assistant ── */
           open: false,
           draft: "",
@@ -1496,6 +1630,11 @@
             } catch {}
             if (!this.userId) this.userId = uid();
             try { localStorage.setItem("perfecto_user_id", this.userId); } catch {}
+            try {
+              this.storeToken = localStorage.getItem("perfecto_store_token") || "";
+              this.storeUser = JSON.parse(localStorage.getItem("perfecto_store_user") || "null");
+              this.login.email = this.storeUser?.email || "";
+            } catch {}
             this.sessions = loadSessions();
             // Unguarded localStorage access here previously meant a thrown read (private
             // browsing, a storage policy, a restrictive sandboxed origin) aborted boot()
@@ -1745,6 +1884,239 @@
                 "\n  page origin: " + pageOrigin() + "  — if this is file:// or https, an http:// API is blocked.");
               return null;
             }
+          },
+
+          /* ── checkout reference integration (see WIDGET-CONTRACT.md) ──
+             A live storefront already has the customer session. The demo logs in/
+             signs up with temp_user_id = the chat cart id so the store merges the
+             guest cart, then creates a shipping address, attaches it to the cart and
+             places the order with order_source=AI_CHAT. In production, replace the
+             login/signup and address steps with the storefront's own session/address. */
+          async storeRequest(path, body = null, auth = false) {
+            const headers = { Accept: "application/json" };
+            if (body !== null) headers["Content-Type"] = "application/json";
+            if (auth && this.storeToken) headers.Authorization = "Bearer " + this.storeToken;
+            const r = await fetch(CFG.STORE + path, {
+              method: body === null ? "GET" : "POST",
+              headers,
+              body: body === null ? undefined : JSON.stringify(body),
+            });
+            const text = await r.text();
+            const j = parseJson(text);
+            if (!r.ok) {
+              let detail = "";
+              if (j && j.errors && typeof j.errors === "object") {
+                const first = Object.values(j.errors)[0];
+                detail = Array.isArray(first) ? first[0] : (first || "");
+              }
+              throw new Error((j && (j.message || detail)) || ("Store HTTP " + r.status));
+            }
+            return j;
+          },
+          saveStoreAuth() {
+            try {
+              localStorage.setItem("perfecto_store_token", this.storeToken || "");
+              localStorage.setItem("perfecto_store_user", JSON.stringify(this.storeUser || null));
+            } catch {}
+          },
+          openCheckout(block) {
+            this.checkoutBlock = block;
+            this.checkoutOpen = true;
+            this.checkoutOrder = null;
+            this.checkoutError = "";
+            this.checkoutBusy = false;
+            this.checkoutMode = "shipping"; // guest checkout: no login/register
+            this.guestOtp = "";
+            this.storeToken = "";
+            this.storeUser = null;
+            this.shipping = {
+              name: "",
+              phone: "",
+              address: "", country_id: "", state_id: "", city_id: "", area_id: "", postal_code: "",
+            };
+            this.loadCountries();
+          },
+          closeCheckout() {
+            if (this.checkoutBusy) return;
+            this.checkoutOpen = false;
+            this.checkoutError = "";
+          },
+          async loadCountries() {
+            const j = await this.get("/api/v3/countries");
+            this.countries = firstArray(j) || [];
+            if (!this.shipping.country_id && this.countries.length) {
+              this.shipping.country_id = String(this.countries[0].id);
+              await this.loadStates();
+            }
+          },
+          async loadStates() {
+            this.states = []; this.cities = []; this.areas = [];
+            this.shipping.state_id = ""; this.shipping.city_id = ""; this.shipping.area_id = "";
+            if (!this.shipping.country_id) return;
+            const j = await this.get("/api/v3/states-by-country/" + encodeURIComponent(this.shipping.country_id));
+            this.states = firstArray(j) || [];
+            if (this.states.length) {
+              this.shipping.state_id = String(this.states[0].id);
+              await this.loadCities();
+            }
+          },
+          async loadCities() {
+            this.cities = []; this.areas = [];
+            this.shipping.city_id = ""; this.shipping.area_id = "";
+            if (!this.shipping.state_id) return;
+            const j = await this.get("/api/v3/cities-by-state/" + encodeURIComponent(this.shipping.state_id));
+            this.cities = firstArray(j) || [];
+            if (this.cities.length) {
+              this.shipping.city_id = String(this.cities[0].id);
+              await this.loadAreas();
+            }
+          },
+          async loadAreas() {
+            this.areas = []; this.shipping.area_id = "";
+            if (!this.shipping.city_id) return;
+            const j = await this.get("/api/v3/areas-by-city/" + encodeURIComponent(this.shipping.city_id));
+            this.areas = firstArray(j) || [];
+            if (this.areas.length) this.shipping.area_id = String(this.areas[0].id);
+          },
+          async storeLogin() {
+            this.checkoutBusy = true;
+            this.checkoutError = "";
+            try {
+              const j = await this.storeRequest("/api/v3/auth/login", {
+                email: this.login.email.trim(),
+                password: this.login.password,
+                temp_user_id: this.checkoutBlock?.ai_session_id || this.userId,
+              });
+              if (!j || !j.access_token) throw new Error((j && j.message) || "Login failed.");
+              this.storeToken = j.access_token;
+              this.storeUser = j.user || null;
+              this.saveStoreAuth();
+              this.login.password = "";
+              this.shipping.name = this.shipping.name || this.storeUser?.name || "";
+              this.shipping.phone = this.shipping.phone || this.storeUser?.phone || "";
+              this.checkoutMode = "shipping";
+            } catch (e) {
+              this.checkoutError = e.message || "Login failed.";
+            } finally {
+              this.checkoutBusy = false;
+            }
+          },
+          async storeSignup() {
+            this.checkoutBusy = true;
+            this.checkoutError = "";
+            try {
+              const email = this.signup.email.trim();
+              const j = await this.storeRequest("/api/v3/auth/signup", {
+                name: this.signup.name.trim(),
+                email_or_phone: email,
+                password: this.signup.password,
+                password_confirmation: this.signup.password,
+                temp_user_id: this.checkoutBlock?.ai_session_id || this.userId,
+              });
+              if (!j || !j.result) throw new Error((j && j.message) || "Registration failed.");
+              this.login.email = email;
+              this.login.password = this.signup.password;
+              this.signup.password = "";
+              this.checkoutBusy = false;
+              await this.storeLogin();
+            } catch (e) {
+              this.checkoutError = e.message || "Registration failed.";
+              this.checkoutBusy = false;
+            }
+          },
+          async placeOrder() {
+            if (this.checkoutBusy) return;
+            const s = this.shipping;
+            if (!s.name.trim() || !s.phone.trim() || !s.address.trim() || !s.area_id) {
+              this.checkoutError = "Fill in name, phone, address and area.";
+              return;
+            }
+            this.checkoutBusy = true;
+            this.checkoutError = "";
+            try {
+              const j = await this.storeRequest("/api/v3/validate-data", {
+                name: s.name.trim(),
+                phone: s.phone.trim(),
+                address: s.address.trim(),
+                temp_user_id: this.checkoutBlock?.ai_session_id || this.userId,
+              });
+              if (!j || !j.success) throw new Error((j && j.message) || "Could not start the guest checkout.");
+              this.checkoutMode = "otp";
+            } catch (e) {
+              this.checkoutError = e.message || "Could not start the guest checkout.";
+            } finally {
+              this.checkoutBusy = false;
+            }
+          },
+          async verifyGuestCode() {
+            if (this.checkoutBusy) return;
+            if (!this.guestOtp.trim()) {
+              this.checkoutError = "Enter the code sent to your phone.";
+              return;
+            }
+            this.checkoutBusy = true;
+            this.checkoutError = "";
+            try {
+              const j = await this.storeRequest("/api/v3/verify-phone", {
+                phone: this.shipping.phone.trim(),
+                verification_code: this.guestOtp.trim(),
+              });
+              if (!j || !j.access_token) throw new Error((j && j.message) || "The code did not verify.");
+              this.storeToken = j.access_token;
+              this.storeUser = j.user || { id: j.user_id };
+              this.saveStoreAuth();
+              this.checkoutMode = "order";
+              await this.finishOrder();
+            } catch (e) {
+              this.checkoutError = e.message || "The code did not verify.";
+              if (!this.checkoutOrder) this.checkoutMode = "otp";
+            } finally {
+              this.checkoutBusy = false;
+            }
+          },
+          async finishOrder() {
+            const s = this.shipping;
+            const tempUserId = this.checkoutBlock?.ai_session_id || this.userId;
+            let list = await this.storeRequest("/api/v3/user/shipping/address/" + encodeURIComponent(tempUserId), null, true);
+            let addresses = firstArray(list) || [];
+            let address = addresses.slice().sort((a, b) => Number(b.id) - Number(a.id))[0];
+
+            if (!address || address.id === undefined || address.id === null) {
+              await this.storeRequest("/api/v3/user/shipping/create", {
+                user_id: tempUserId,
+                name: s.name.trim(),
+                phone: s.phone.trim(),
+                address: s.address.trim(),
+                country_id: s.country_id,
+                state_id: s.state_id,
+                city_id: s.city_id,
+                area_id: s.area_id,
+                postal_code: s.postal_code.trim(),
+                address_type: "Home",
+              }, true);
+              list = await this.storeRequest("/api/v3/user/shipping/address/" + encodeURIComponent(tempUserId), null, true);
+              addresses = firstArray(list) || [];
+              address = addresses.slice().sort((a, b) => Number(b.id) - Number(a.id))[0];
+            }
+
+            if (!address || address.id === undefined || address.id === null) throw new Error("The address could not be saved or read back.");
+            await this.storeRequest("/api/v3/update-address-in-cart", {
+              user_field: "temp_user_id",
+              user_id: tempUserId,
+              address_id: address.id,
+            }, true);
+            const order = await this.storeRequest("/api/v3/order/store", {
+              user_id: this.storeUser.id,
+              payment_type: "cash_on_delivery",
+              order_source: "AI_CHAT",
+              ai_session_id: this.checkoutBlock?.ai_session_id || this.userId,
+              ai_conversation_id: this.checkoutBlock?.ai_conversation_id || this.cid,
+              note: "Placed from the Perfecto AI assistant demo",
+            }, true);
+            if (!order || !order.result) throw new Error((order && order.message) || "The store did not accept the order.");
+            this.checkoutOrder = order;
+            this.loadCart();
+            this.notify("Order placed");
           },
           get storeHint() {
             if (this.storeError === "blocked")
