@@ -586,7 +586,7 @@ if (SHEET_URL) {
       credentials: { googleSheetsOAuth2Api: SHEETS_CRED },
     }),
   );
-  connections['Backfill Parent Session'] = { main: [[{ node: 'Group By Month', type: 'main', index: 0 }]] };
+  connections['Insert Log Row'].main[0].push({ node: 'Group By Month', type: 'main', index: 0 });
   connections['Group By Month'] = { main: [[{ node: 'Each Month', type: 'main', index: 0 }]] };
   // splitInBatches v3: output 0 = done, output 1 = next batch
   connections['Each Month'] = { main: [[], [{ node: 'Create Month Tab', type: 'main', index: 0 }]] };
