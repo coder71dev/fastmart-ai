@@ -102,7 +102,40 @@ Emitted when the customer says they're ready to checkout/pay/place the order, fr
 
 Same `items`/`total`/`count` shape as `cart-table` (re-read live from the store, ground truth), so the caller never has to cross-reference another block. A checkout turn's reply still renders its own `cart-table` block too — the agent only needs to emit `[BLOCK checkout]`; the workflow shows both from a single cart read. `suggestions` is always empty on a checkout turn (same reasoning as `variant-picker`/`approval`: the next step is already the block itself).
 
+The block also carries the attribution fields the caller needs when it places the order:
+
+```jsonc
+{ "type": "checkout", "items": [ … ], "total": 1050, "count": 1,
+  "order_source": "AI_CHAT",
+  "ai_session_id": "tmp-widget-<uuid>",       // the guest cart id
+  "ai_conversation_id": "tmp-widget-<uuid>" } // the chat-memory key
+```
+
+When the customer proceeds, the caller places the order through the store API
+(`POST /api/v3/order/store`) with `order_source: "AI_CHAT"` — that value is what
+the AI OPS orders report counts. `ai_session_id` / `ai_conversation_id` are optional;
+send them only if the store keeps them, so an order can be traced back to its chat.
+
 **Caveat (verified against the store's own code, not guessed):** the chat's guest cart is written via the store's API with an explicit `user_id` param (`tmp-widget-<uuid>`), but the storefront's own web checkout flow (`CartController`) keys off `session()->get('temp_user_id')` — a value the store mints into the browser's own session, unrelated to the chat's guest id. There is currently no store-side route that adopts a given guest id into that session. A caller that just redirects to the storefront's `/checkout` page as-is will see an empty cart, not the one shown in chat — bridging that (a store-side change, or the caller's own cart-transfer call) is explicitly out of this app's scope per the above, but worth knowing before wiring up a redirect.
+
+#### Reference checkout integration (demo)
+
+`perfecto-ai-demo.html` (local: `http://127.0.0.1:8888/perfecto-ai-demo.html`)
+implements the handoff end to end for the storefront team:
+
+1. The `checkout` block renders a **Continue to checkout** button.
+2. The customer fills name, phone, address and country/state/city/area. No login or registration.
+3. `POST /api/v3/validate-data` with `name`, `phone`, `temp_user_id = ai_session_id`; the store
+   creates or finds the guest customer (`TempUser` maps the chat cart to it) and sends an OTP.
+4. `POST /api/v3/verify-phone` with the phone + OTP returns the guest access token.
+5. The demo creates or reuses the authenticated shipping address, attaches it to the cart with
+   `POST /api/v3/update-address-in-cart`, and places the order with
+   `POST /api/v3/order/store` (guest token, `user_id`, **`order_source: "AI_CHAT"`**). The
+   store's `temp_user_id` mapping merges the chat guest cart and marks the order guest.
+
+The store's `guest_order_activation` setting must be on. A live storefront can use this guest
+flow or its existing customer session, but it must merge the chat guest cart and send
+`order_source: "AI_CHAT"` on the order call.
 
 ### `order-status` (order tracking)
 

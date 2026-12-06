@@ -1147,7 +1147,15 @@ if ((doCart || doCheckout) && userId) {
       // a URL for. Gated on a real non-empty cart (same deterministic backstop
       // as the out-of-stock card filter elsewhere in this file) regardless of
       // what the model said - never signal checkout for nothing to buy.
-      if (doCheckout) blocks.push({ type: 'checkout', items: rows, total, count });
+      // The order itself is placed by the caller through the store API. These
+      // fields let it tag that API call (order_source=AI_CHAT) and, when the
+      // store keeps them, tie the order back to this chat.
+      if (doCheckout) blocks.push({
+        type: 'checkout', items: rows, total, count,
+        order_source: 'AI_CHAT',
+        ai_session_id: userId,
+        ai_conversation_id: out.conversation_id,
+      });
       replyTxt = guardTotal(replyTxt, total);
       // A single cart-add: quote ITS real cart price, not a price the model
       // invented. Verified prod 4467/4487: the reply said ৳1,450 for product
