@@ -789,7 +789,7 @@ const wantsInfoCards = /\\[BLOCK\\s+info-cards\\]/i.test(replyTxt);
 const wantsVariant = /\\[BLOCK\\s+variant-picker\\]/i.test(replyTxt);
 const wantsApproval = /\\[BLOCK\\s+approval\\]/i.test(replyTxt);
 const wantsComparison = /\\[BLOCK\\s+comparison\\]/i.test(replyTxt);
-const wantsRoutine = /\\[BLOCK\\s+routine\\]/i.test(replyTxt);
+let wantsRoutine = /\\[BLOCK\\s+routine\\]/i.test(replyTxt);
 // Verified live 2026-10-19 (prod execs 2801/2802, user complaint in 2803): on a
 // turn where the orchestrator self-corrects a price from its own memory
 // instead of re-delegating to product_discovery (violating prompts.js RULE 1),
@@ -842,6 +842,25 @@ try {
   const rm = replyTxt.match(/META_ROUTINE_JSON:\\s*(\\{.*\\})/i);
   if (rm) { try { routineMeta = JSON.parse(rm[1]); } catch (e) {} }
 } catch {}
+// Helpers for the deterministic routine backstop below (after the tool
+// observations have been read, since that is where a specialist's ids live).
+function routineRole(card) {
+  const t = (String((card && card.category) || '') + ' ' + String((card && card.name) || '')).toLowerCase();
+  if (/sunscreen|sun ?serum|spf|uv/.test(t)) return 'Sunscreen';
+  if (/cleanser|face ?wash|foam|cleansing/.test(t)) return 'Cleanser';
+  if (/toner/.test(t)) return 'Toner';
+  if (/serum|essence|ampoule|\\bshot\\b/.test(t)) return 'Serum';
+  if (/moistur|cream|lotion|emulsion|gel/.test(t)) return 'Moisturizer';
+  if (/eye|kajal|kohl/.test(t)) return 'Eye Care';
+  if (/lip|liner|gloss|balm/.test(t)) return 'Lip Care';
+  if (/mask|strip|peel|scrub|exfol|retin|acid|treatment/.test(t)) return 'Treatment';
+  return 'Treatment';
+}
+function routineTimes(role) {
+  if (role === 'Sunscreen') return ['morning'];
+  if (role === 'Treatment' || role === 'Eye Care' || role === 'Lip Care') return ['night'];
+  return ['morning', 'night'];
+}
 // Guided-move chips the orchestrator authors itself, grounded in this turn
 // (dev/prompts.js "SUGGESTED NEXT STEPS") - replaces the widget's old
 // context-blind fallback (any product-grid always got the same canned
@@ -938,6 +957,22 @@ if (askFirstMatched && !safetyMatched) {
   const missing = ['skin type', 'age'].filter((f) => !String(knownProfile[f === 'skin type' ? 'skin' : f] || '').trim());
   profileAsk = ['skin type', 'age', 'concern', 'budget'].filter((f) => profileAsk.includes(f) || missing.includes(f));
 }
+// An offer/deal ask is never a skincare recommendation, so the ask-first
+// notebook rule must not apply to it. Live 2026-12-07: "show me products from
+// the K-Beauty Sale flash deal" matched ask-before-suggesting at 0.819, which
+// filled profileAsk and made mustAskFirst below replace a successful
+// get_current_offers result with the skin quiz. The model's own
+// META_PROFILE_ASK was already [], and the deal's products were real, so drop
+// the ask whenever get_current_offers ran or the message is an offer/deal ask.
+let offerTurn = false;
+try {
+  const piOffer = $('Prepare Input').first().json || {};
+  const cmOffer = String(piOffer.chatInput || '');
+  const stepsOffer = $('AI Agent').first().json.intermediateSteps || [];
+  offerTurn = stepsOffer.some((st) => String(st && st.action && st.action.tool || '') === 'get_current_offers')
+    || /\\b(offer|offers|deal|deals|sale|sales|flash|discount|promo|combo)\\b|অফার|ডিল|সেল|ছাড়/i.test(cmOffer);
+} catch {}
+if (offerTurn && !safetyMatched) profileAsk = [];
 // The orchestrator often drops META/marker lines when rephrasing, so also read
 // the specialists' raw tool results (intermediateSteps observations). The
 // product specialist always appends META_PRODUCT_IDS + [BLOCK product-grid];
@@ -990,6 +1025,25 @@ try {
         const m2 = s.match(/META_PRODUCT_IDS:\\s*([\\d,\\s]+)/i);
         if (m2) ids = [...new Set(m2[1].split(',').map((x) => parseInt(x, 10)).filter(Number.isFinite))].slice(0, 5);
       }
+    }
+  }
+} catch {}
+// Deterministic routine backstop: the orchestrator is asked to map
+// product_discovery's ids to times/roles via META_ROUTINE_JSON, but live
+// 2026-12-07 it answered "build me a full skincare routine for oily skin" with
+// a plain product-grid and no marker at all, so no routine block rendered.
+// When the message asks for a routine and the specialist returned real ids,
+// build the mapping from the products themselves (role from category/name,
+// time by role). The routine block below re-fetches every id, so an invented
+// id still drops instead of rendering fake data.
+try {
+  if (!routineMeta && !wantsRoutine && ids.length && gridToolRanThisTurn) {
+    const piR = $('Prepare Input').first().json || {};
+    const cmR = String(piR.chatInput || '');
+    const cartTurnR = /\\b(add|cart|buy|order)\\b|কার্ট|অর্ডার/i.test(cmR);
+    if (/routine|regimen|rutin|রুটিন/i.test(cmR) && !cartTurnR) {
+      routineMeta = { steps: ids.map((pid) => ({ product_id: pid, role: 'auto', time: 'auto' })) };
+      wantsRoutine = true;
     }
   }
 } catch {}
@@ -1118,11 +1172,15 @@ if (wantsRoutine && routineMeta && Array.isArray(routineMeta.steps) && gridToolR
     for (const s of routineMeta.steps) {
       const card = cardsById.get(parseInt(s && s.product_id, 10) || 0);
       if (!card) continue;
-      const time = String(s && s.time || '').trim().toLowerCase();
-      const role = String(s && s.role || '').trim().slice(0, 40);
-      if (!role || (time !== 'morning' && time !== 'night')) continue;
-      const list = time === 'morning' ? morning : night;
-      list.push({ step: list.length + 1, role, product: card });
+      const auto = !s || !s.role || s.role === 'auto' || !s.time || s.time === 'auto';
+      const role = auto ? routineRole(card) : String(s.role).trim().slice(0, 40);
+      if (!role) continue;
+      const times = auto ? routineTimes(role) : [String(s.time || '').trim().toLowerCase()];
+      for (const t of times) {
+        if (t !== 'morning' && t !== 'night') continue;
+        const list = t === 'morning' ? morning : night;
+        list.push({ step: list.length + 1, role, product: card });
+      }
     }
     if (morning.length || night.length) blocks.push({ type: 'routine', morning, night });
   } catch {}

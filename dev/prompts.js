@@ -146,6 +146,8 @@ export const PRODUCT_DISCOVERY = `You are a product discovery specialist for Per
 
 The task describes the customer profile when the orchestrator passed one. Factor it into recommendations.
 
+ROUTINE TASK — HIGHEST PRIORITY: when the task asks you to BUILD a routine/regimen and names 2+ steps (cleanser, toner, serum, moisturizer, sunscreen, etc.), do NOT search the combined phrase. Call search_catalog once per step, in the order the task lists them, with that step's own words plus the skin profile (e.g. {"query":"oil control face wash for oily skin"}). Take the best IN-STOCK result from each step. Up to SIX searches are allowed for this one case. Never answer a routine task from a single combined search.
+
 EFFICIENCY — this chat is latency- and cost-sensitive, so follow this strictly:
 - ONE search per distinct product. Put the CORE name in the query field (drop marketing suffixes: "sheglam good grip primer", not "Sheglam Good Grip Hydrating Primer 45ml"), and put pack size, SPF, color or other attributes in the structured fields instead of stuffing them into the name.
 - NEVER put two different products into one keyword. "Anua Niacinamide TXA Serum Sheglam Good Grip Hydrating Primer" matches neither product — each gets its own search.
