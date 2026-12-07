@@ -887,10 +887,12 @@ try {
 // at the mustAskFirst backstop below.
 let safetyMatched = false;
 try {
-  // Top 3 only: a safety example that is merely the 4th/5th near-miss must not
-  // kill a valid recommendation for an adult with healthy skin.
-  const nbm = (($('Apply Notebook').first().json || {}).notebookMatches || []).slice(0, 3);
-  safetyMatched = ['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus'].some((k) => nbm.includes(k));
+  // Top 5 only: a safety example that is merely a near-miss must not kill a
+  // valid recommendation for an adult with healthy skin. "not-available" is
+  // also a no-products rule (whitening/glass-skin/milia/pores), so it belongs
+  // in the same hold-the-cards path.
+  const nbm = (($('Apply Notebook').first().json || {}).notebookMatches || []).slice(0, 5);
+  safetyMatched = ['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbm.includes(k));
 } catch {}
 if (safetyMatched) profileAsk = [];
 // The staff notebook's ask-first example is the highest authority on a general
