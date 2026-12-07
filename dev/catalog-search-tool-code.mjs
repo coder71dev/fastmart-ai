@@ -329,7 +329,14 @@ if (p.action === 'shades') {
 
 var strict = [];
 var fb = [];
-if (p.inStockOnly !== false) { strict.push('p.in_stock = true'); fb.push('p.in_stock = true'); }
+// A variant/shade product can have parent in_stock=false while a size/shade
+// still has stock. Keep those candidates in the SQL; Format() checks the live
+// variant quantities and drops the genuinely out-of-stock ones.
+if (p.inStockOnly !== false) {
+  var stockCond = '(p.in_stock = true OR p.shade_count > 0 OR jsonb_array_length(p.sizes) > 0 OR cardinality(p.shades) > 0)';
+  strict.push(stockCond);
+  fb.push(stockCond);
+}
 if (p.category) {
   if (/^\d+$/.test(String(p.category))) strict.push('p.category_id = ' + parseInt(p.category, 10));
   else strict.push('(p.category ILIKE ' + ilike(p.category) + ' OR p.category_path ILIKE ' + ilike(p.category) + ')');
@@ -555,11 +562,13 @@ for (var i = 0; i < hydrated.length; i++) {
   // The relaxed branch can repeat a strict hit; keep the first (strict) copy.
   if (seenIds[r.id]) continue;
   seenIds[r.id] = true;
-  if (p.inStockOnly !== false && d && d.in_stock === false) continue;
+  var dVariantQty = d && Array.isArray(d.variant) ? d.variant.reduce(function (sum, v) { return sum + num(v.qty); }, 0) : 0;
+  var liveInStock = d ? (d.in_stock !== false || dVariantQty > 0) : (r.in_stock !== false);
+  if (p.inStockOnly !== false && d && !liveInStock) continue;
   var price = d ? (num(d.calculable_price) || num(d.main_price)) : num(r.price);
   var stroked = d ? num(d.stroked_price) : num(r.stroked_price);
   var save = Math.max(0, stroked - price);
-  var stock = d ? num(d.current_stock) : num(r.stock);
+  var stock = d ? (dVariantQty > 0 ? dVariantQty : num(d.current_stock)) : num(r.stock);
   var rating = d ? num(d.rating) : num(r.rating);
   var reviews = d ? (num(d.total_reviews) || num(d.rating_count)) : num(r.reviews);
   // A shade product (lipstick) has variants that are shade names, not sizes.
@@ -580,7 +589,7 @@ for (var i = 0; i < hydrated.length; i++) {
   // Use the normalized custom fields from the index (live v3 custom_fields are
   // raw {type,value} and do not carry our labels/values shape).
   var cf = r.custom_fields || {};
-  var inStock = d ? d.in_stock !== false : r.in_stock !== false;
+  var inStock = liveInStock;
   var pre = d ? !!d.is_preorder : !!r.pre_order;
   var flash = d && d.flash_deal && d.flash_deal.is_flash_deal && d.flash_deal.data ? d.flash_deal.data : null;
   var line = '- id=' + r.id + ' | ' + String((d && d.name) || r.name || '').trim();
