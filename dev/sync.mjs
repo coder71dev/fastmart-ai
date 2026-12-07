@@ -24,6 +24,12 @@
 //   STORE_BASE_URL                    baked into the tool nodes
 //   MODEL / MODEL_PROVIDER            see dev/model-config.mjs
 //   N8N_OWNER_ID                      override the auto-detected owner
+// Load .env for plain `node dev/sync.mjs` runs (Node 20.12+). This repo has no
+// package.json/dotenv dependency, so use the built-in loader. Existing shell
+// vars win; a missing .env is ignored.
+import { loadEnvFile } from 'node:process';
+try { loadEnvFile(); } catch {}
+
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
