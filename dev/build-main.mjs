@@ -554,6 +554,15 @@ if (leakedTool) replyTxt = '';
 // Gemini occasionally emits a mojibake rune (αº│) for ৳ — normalize it so the
 // price guard and currency formatter can see the real amounts.
 replyTxt = replyTxt.replace(/[\u03b1\u00ba\u2502]{2,3}/g, '\u09f3');
+// The product search is keyword/semantic, not an exact SKU lookup. The prompt
+// forbids "not in the catalogue", but the model still writes it when the exact
+// name is missing and similar products were found (live 2026-12-07: Insight
+// Pro Concealer Palette). Rewrite it to the honest "couldn't find it by that
+// exact name" instead of claiming the product does not exist.
+replyTxt = replyTxt
+  .replace(/\\b(?:is|isn't|is not|are|aren't|are not)\\s+(?:currently\\s+)?(?:available\\s+)?(?:in\\s+)?our\\s+catalog(?:ue)?\\b/gi, "couldn't be found by that exact name")
+  .replace(/\\bnot\\s+(?:currently\\s+)?(?:available\\s+)?(?:in\\s+)?our\\s+catalog(?:ue)?\\b/gi, "couldn't be found by that exact name")
+  .replace(/\\b(?:wasn't|was not|isn't|is not|not)\\s+found\\s+in\\s+stock\\b/gi, "couldn't be found by that exact name");
 function plainText(s) {
   return String(s ?? '')
     .replace(/<[^>]+>/g, '')
