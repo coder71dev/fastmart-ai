@@ -122,6 +122,10 @@ const userId = (body.user_id ?? body.userId ?? '').toString().trim();
 // (store identity, correctly shared across a customer's threads) -
 // conversation_id is only the chat-memory partition key.
 const conversationId = (body.conversation_id ?? body.conversationId ?? '').toString().trim() || userId;
+// One id per incoming message. The specialist workflows key their hard
+// one-call-per-message guard on it (Turn Guard), so a retry inside the same
+// turn returns the first result instead of paying for a second full prompt.
+const turnId = conversationId + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const profile = (body.profile && typeof body.profile === 'object') ? body.profile : null;
 const evalMode = body.eval === true || body.eval === 'true';
 if (!msgRaw) {
@@ -283,6 +287,7 @@ const effProfile = {
 
 const parts = [];
 parts.push('[guest cart user: ' + userId + ']');
+parts.push('[turn: ' + turnId + ']');
 if (cats.length) parts.push('CATEGORIES: ' + cats.join(', '));
 let cartTxt = 'CURRENT CART (' + count + ' item' + (count === 1 ? '' : 's');
 if (total != null) cartTxt += ', total: ৳' + total;
@@ -317,7 +322,7 @@ if (looksBengali(msgRaw)) {
 const ctx ='CURRENT SHOPPING CONTEXT (authoritative - trust this over conversation history):\\n' + parts.join('\\n');
 const systemPrompt = ${JSON.stringify(P.ORCHESTRATOR)} + '\\n\\n' + ctx;
 
-return [{ json: { chatInput: msgRaw, userId, sessionId: conversationId, conversationId, profile, evalMode, action, systemPrompt } }];
+return [{ json: { chatInput: msgRaw, userId, sessionId: conversationId, conversationId, turnId, profile, evalMode, action, systemPrompt } }];
 `;
 
 // ---------------------------------------------------------------------------
@@ -584,6 +589,8 @@ function stripFooter(s) {
     .replace(/META_SUGGESTIONS:[^\\n]*\\n?/gi, '')
     .replace(/META_PROFILE_ASK:[^\\n]*\\n?/gi, '')
     .replace(/META_GENDER:[^\\n]*\\n?/gi, '')
+    // The specialist dedupe token is input-only; strip it if a model ever echoes it.
+    .replace(/\\[turn:\\s*[^\\]]+\\]/gi, '')
     // The language rule tells the orchestrator to append "(reply in Bengali)"
     // to a specialist task; live 2026-11-04 exec 5724 the specialist echoed it
     // back and it reached the customer. It is an instruction, never copy.

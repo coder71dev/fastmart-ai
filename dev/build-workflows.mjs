@@ -129,6 +129,91 @@ return [{ json: { chatInput: String(q).trim() } }];`,
   });
   nodes.push(prepare);
 
+  // TURN GUARD — a hard per-message cap on this specialist. The orchestrator is
+  // told to append the exact "[turn: ...]" token from CURRENT SHOPPING CONTEXT
+  // to every specialist task. The first call for a turn is recorded in this
+  // workflow's static data; a second call with the same token returns a short
+  // "already answered" text and never reaches the LLM, so a retry cannot burn
+  // another full specialist prompt. Each specialist has its own workflow, so
+  // this caps THAT specialist at once per message (cart-add and get_current_offers
+  // stay direct tools and keep their own rules). If the token is missing (older
+  // callers, manual tests), the guard allows the call rather than blocking it.
+  const guard = node({
+    parameters: {
+      mode: 'runOnceForAllItems',
+      language: 'javaScript',
+      jsCode:
+        `const q = String($input.first().json.chatInput ?? '');
+const m = q.match(/\\[turn:\\s*([^\\]]+)\\]/i);
+const turnId = m ? m[1].trim().slice(0, 200) : '';
+let skip = false;
+if (turnId) {
+  try {
+    const store = $getWorkflowStaticData('global');
+    const calls = (store.specialistCalls && typeof store.specialistCalls === 'object') ? store.specialistCalls : {};
+    if (calls[turnId]) {
+      skip = true;
+    } else {
+      calls[turnId] = Date.now();
+      const keys = Object.keys(calls);
+      if (keys.length > 500) {
+        keys.sort((a, b) => calls[a] - calls[b]).slice(0, keys.length - 500).forEach((k) => { delete calls[k]; });
+      }
+      store.specialistCalls = calls;
+    }
+  } catch (e) {}
+}
+return [{ json: {
+  chatInput: q.replace(/\\[turn:\\s*[^\\]]+\\]/gi, '').trim(),
+  skip,
+  skipText: skip ? 'This specialist was already called for this message. Use the result already in the conversation; do not search again.' : '',
+} }];`,
+    },
+    name: 'Turn Guard',
+    type: 'n8n-nodes-base.code',
+    typeVersion: 2,
+    position: pos(400, 0),
+  });
+  nodes.push(guard);
+
+  const skipIf = node({
+    parameters: {
+      conditions: {
+        options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+        conditions: [
+          {
+            id: 'turn-already-called',
+            leftValue: '={{ $json.skip }}',
+            rightValue: '',
+            operator: { type: 'boolean', operation: 'true', singleValue: true },
+          },
+        ],
+        combinator: 'and',
+      },
+      options: {},
+    },
+    name: 'Already Called?',
+    type: 'n8n-nodes-base.if',
+    typeVersion: 2.2,
+    position: pos(600, 0),
+  });
+  nodes.push(skipIf);
+
+  const skipReply = node({
+    parameters: {
+      mode: 'runOnceForAllItems',
+      language: 'javaScript',
+      jsCode:
+        `const j = $input.first().json || {};
+return [{ json: { text: j.skipText || 'This specialist was already called for this message. Use the result already in the conversation; do not search again.' } }];`,
+    },
+    name: 'Skip Reply',
+    type: 'n8n-nodes-base.code',
+    typeVersion: 2,
+    position: pos(600, 180),
+  });
+  nodes.push(skipReply);
+
   const agent = node({
     parameters: {
       promptType: 'define',
@@ -141,7 +226,7 @@ return [{ json: { chatInput: String(q).trim() } }];`,
     name: 'AI Agent',
     type: '@n8n/n8n-nodes-langchain.agent',
     typeVersion: 2,
-    position: pos(400, 0),
+    position: pos(800, 0),
     // The model API returns transient 503s under load; a retry keeps a blip from
     // costing the customer an answer. Only enabled for READ-ONLY specialists —
     // retrying a workflow that already mutated the cart could double-add.
@@ -149,10 +234,14 @@ return [{ json: { chatInput: String(q).trim() } }];`,
   });
   nodes.push(agent);
   connections['Sub Trigger'] = { main: [[{ node: 'Prepare Task', type: 'main', index: 0 }]] };
-  connections['Prepare Task'] = { main: [[{ node: 'AI Agent', type: 'main', index: 0 }]] };
+  connections['Prepare Task'] = { main: [[{ node: 'Turn Guard', type: 'main', index: 0 }]] };
+  connections['Turn Guard'] = { main: [[{ node: 'Already Called?', type: 'main', index: 0 }]] };
+  // IF output 0 = true (this turn already called this specialist) -> Skip Reply;
+  // output 1 = false -> the normal agent. Both paths return a { text } item.
+  connections['Already Called?'] = { main: [[{ node: 'Skip Reply', type: 'main', index: 0 }], [{ node: 'AI Agent', type: 'main', index: 0 }]] };
   connections[MODEL_NODE.nodeName] = { ai_languageModel: [[{ node: 'AI Agent', type: 'ai_languageModel', index: 0 }]] };
 
-  nodes.push(modelNode(400, -180));
+  nodes.push(modelNode(800, -180));
 
   let ty = 180;
   for (const t of tools) {
@@ -161,7 +250,7 @@ return [{ json: { chatInput: String(q).trim() } }];`,
       name: t.name,
       type: t.type || 'n8n-nodes-base.httpRequestTool',
       typeVersion: t.typeVersion || 4.2,
-      position: pos(640, ty),
+      position: pos(1040, ty),
     });
     nodes.push(tn);
     connections[tn.name] = { ai_tool: [[{ node: 'AI Agent', type: 'ai_tool', index: 0 }]] };
@@ -187,7 +276,7 @@ return [{ json: { text } }];`,
     name: 'Format Out',
     type: 'n8n-nodes-base.code',
     typeVersion: 2,
-    position: pos(400, 260),
+    position: pos(800, 260),
   });
   nodes.push(fmt);
   connections['AI Agent'] = { main: [[{ node: 'Format Out', type: 'main', index: 0 }]] };
