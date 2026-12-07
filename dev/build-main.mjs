@@ -885,16 +885,38 @@ try {
 // ask-first example can match the same message (live 2026-11-04 exec 5696),
 // so the safety decision wins: clear the ask here and hold any product cards
 // at the mustAskFirst backstop below.
+//
+// The notebook match alone is not enough: live 2026-12-07 eval 27606 the
+// sensitive/reaction message ranked ask-before-suggesting + milia/glass-skin
+// above allergy-skin, so the key check missed it and the skin form appeared.
+// The staff golden rule is about the customer's WORDS ("allergy, rash, itching
+// or reacts to products"), so check the message too. Two narrow regexes: a
+// reaction phrase, and the "we do not sell" topics. Do NOT match plain
+// "sensitive"/"breakout" - those are ordinary skin types and must still get
+// product recommendations (catalog eval "breakout-prone + sensitive cream").
 let safetyMatched = false;
+let notAvailableMatched = false;
 try {
   // Top 5 only: a safety example that is merely a near-miss must not kill a
   // valid recommendation for an adult with healthy skin. "not-available" is
   // also a no-products rule (whitening/glass-skin/milia/pores), so it belongs
   // in the same hold-the-cards path.
   const nbm = (($('Apply Notebook').first().json || {}).notebookMatches || []).slice(0, 5);
-  safetyMatched = ['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbm.includes(k));
+  const msg = String((($('Prepare Input').first().json || {}).chatInput) || '');
+  const reaction = /\\b(allergy|allergic|rash|itching|itchy|react(?:s|ion|ions)?)\\b|chulkani|suite kore na|suit kore na|suit na|লাল হয়ে|এলার্জি|চুলকানি|র্যাশ|প্রতিক্রিয়া/i;
+  const notAvailable = /(whitening|ফর্সা|fairness|glass ?skin|milia|freckle|gorter|গর্ত|pore.?fill)/i;
+  safetyMatched = ['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbm.includes(k))
+    || reaction.test(msg)
+    || notAvailable.test(msg);
+  notAvailableMatched = notAvailable.test(msg);
 } catch {}
 if (safetyMatched) profileAsk = [];
+if (notAvailableMatched) {
+  // The model often answers a "we don't sell this" question with the skin
+  // quiz instead (eval 2026-12-07 whitening turn). Say the staff fact directly
+  // and never offer another product as a replacement.
+  replyTxt = 'দুঃখিত, আমরা whitening/ফর্সা, glass skin, milia বা freckles-এর কোনো প্রোডাক্ট বিক্রি করি না।';
+}
 // The staff notebook's ask-first example is the highest authority on a general
 // skincare ask, but the model often asks in PROSE and writes
 // META_PROFILE_ASK: [] (prod 2026-11-03 exec 5532) - then recommends on the
@@ -1347,7 +1369,7 @@ out.blocks = blocks;
 // these block types, so an un-caught suggestions array would bury the actual
 // action under more pills.
 const addressGender = knownProfile.gender || knownProfile.sex || turnGender;
-out.suggestions = (wantsVariant || wantsApproval || doCheckout || wantsProfileAsk) ? [] : suggestions.map((s) => neutralizeAddress(s, addressGender));
+out.suggestions = (wantsVariant || wantsApproval || doCheckout || wantsProfileAsk || safetyMatched) ? [] : suggestions.map((s) => neutralizeAddress(s, addressGender));
 // Deterministic backstop for the profile-question rule (dev/prompts.js): the
 // model is asked to end a general-recommendation reply with ONE combined
 // question for whichever of skin type/concern/budget it names via
