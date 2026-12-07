@@ -95,6 +95,7 @@ Generate passwords (same as local), then set these production values:
 | `N8N_HOST` | `ai.perfectobd.com` |
 | `STORE_BASE_URL` | `https://admin.perfectobd.com` |
 | `N8N_INSTANCE_AI_MODEL_API_KEY` | your Command Code API key |
+| `N8N_API_KEY` | n8n → Settings → API → key for the owner with Data Table read/write. `sync.mjs` needs it for `setup-notebook`; `deploy.mjs` does not. |
 
 > **N8N_ENCRYPTION_KEY** — copy from your existing `.env` (don't generate) if you're restoring a database backup. The encrypted credentials in the backup need this exact key.
 
@@ -104,8 +105,14 @@ Start and bootstrap:
 docker compose up -d
 node dev/bootstrap-creds.mjs
 node dev/create-webhook-jwt-cred.mjs
-STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs
+node dev/sync.mjs
 ```
+
+> `dev/sync.mjs` loads `.env` from the repo root at startup (Node 20.12+, built-in
+> `loadEnvFile()`), so a plain `node dev/sync.mjs` uses the server's `.env` — no inline
+> `STORE_BASE_URL` / `N8N_API_KEY` every run. Shell variables still override `.env`; on
+> Node < 20.12 use `node --env-file=.env dev/sync.mjs`. Run it on the n8n host: the
+> script's REST base is `localhost:5678`.
 
 Point the widget: `window.__PERFECTO_N8N_CHAT_WEBHOOK = 'https://ai.perfectobd.com/webhook/spike/agent-chat';` and `window.__PERFECTO_N8N_AUTH_TOKEN = '<the token — see dev/create-webhook-jwt-cred.mjs>';` (the webhook requires JWT Auth — see WIDGET-CONTRACT.md).
 
@@ -149,7 +156,7 @@ docker exec fastmart-n8n printenv STORE_BASE_URL
 #    if it differs from .env, recreate n8n before syncing: docker compose up -d --force-recreate n8n
 
 # 3. verify-only — catches bad credentials / missing workflows WITHOUT deploying
-STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs --check
+node dev/sync.mjs --check
 ```
 
 `--check` resolves credentials by name and reads every workflow id from the instance, then reports whether the built main workflow's references all resolve. If it passes, the deploy is safe.
@@ -157,10 +164,12 @@ STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs --check
 ### Deploy
 
 ```bash
-STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs
+node dev/sync.mjs
 ```
 
-Last line should be `verify OK: 6 tool references + 2 credentials resolve on this instance`. Anything else means the deploy stopped before the broken workflow was activated.
+`sync.mjs` reads `.env` at startup; the server's `.env` already carries the production
+`STORE_BASE_URL`, `N8N_HOST`, and `N8N_API_KEY`. Last line should be
+`verify OK: 6 tool references + 2 credentials resolve on this instance`. Anything else means the deploy stopped before the broken workflow was activated.
 
 ### Post-deploy smoke tests
 
@@ -348,6 +357,7 @@ Each newly inserted `token_cost_log` row is POSTed as a signed `usage.recorded` 
 | `N8N_ENCRYPTION_KEY` | Encrypts n8n credentials — set once, never change | *(required)* |
 | `POSTGRES_PASSWORD` | n8n's database password — set once, never change | *(required)* |
 | `N8N_INSTANCE_AI_MODEL_API_KEY` | Model provider API key — the provider depends on `N8N_INSTANCE_AI_MODEL_URL` | *(required)* |
+| `N8N_API_KEY` | n8n public-API key (Settings → API) used by `sync.mjs` → `setup-notebook` for the `support_notebook` / `bot_settings` data tables. Not needed by `deploy.mjs`. | *(required for `sync.mjs`)* |
 | `AIOPS_WEBHOOK_URL` | perfecto-ai-ops webhook URL printed by `php artisan aiops:setup-token-push` | *(optional)* |
 | `AIOPS_WEBHOOK_SECRET` | Signing secret for that webhook | *(optional)* |
 
@@ -400,7 +410,7 @@ Some values aren't reachable through `.env` at all:
 | Workflow nodes with the host baked in | `MODEL=... STORE_BASE_URL=... node dev/sync.mjs` |
 | n8n credentials / admin model | **change in the n8n UI** — DB settings override env |
 
-> `dev/sync.mjs` and the smoke tests read `.env` directly at run time, so they pick up edits with no recreate. If the container env is right but the Assistant still uses the old provider, a stored credential is overriding it — check Credentials → `AI Assistant model`.
+> `dev/sync.mjs` loads `.env` from the repo root at startup (`loadEnvFile()`, Node 20.12+), and the smoke tests read it at run time, so they pick up edits with no recreate. Shell variables still override `.env`; the container's own copy still needs a recreate (above). If the container env is right but the Assistant still uses the old provider, a stored credential is overriding it — check Credentials → `AI Assistant model`.
 
 ### Changing the model
 
@@ -427,7 +437,7 @@ node dev/sync.mjs
 node dev/eval-harness.mjs
 ```
 
-> **Store host** is baked into the tool nodes at build time. For a VPS build: `STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs`
+> **Store host** is baked into the tool nodes at build time. Set `STORE_BASE_URL` in `.env` once; `node dev/sync.mjs` reads it. Override inline only for a one-off build: `STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs`.
 
 > **Model** is baked at build time. The provider can be a one-off env choice (`MODEL_PROVIDER=gemini node dev/sync.mjs`), but on any instance that should ALWAYS use a non-default provider, set it once in `.n8n-credentials.json` instead (`{ "MODEL_PROVIDER": "gemini" }`) — otherwise a plain `node dev/sync.mjs` silently redeploys the `commandcode` default over it. See `dev/model-config.mjs`.
 
