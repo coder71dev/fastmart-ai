@@ -32,9 +32,29 @@ const PG_CRED = {
 const node = (o) => ({ id: stableId(o.name), disabled: false, ...o });
 const pos = (x, y) => [x, y];
 
+// Inline the shared doc builder so this workflow can also accept a raw
+// /api/v3 product (the real-time product-events relay) and build the same
+// row/facets/texts that sync-catalog.mjs produces. Keeping the builder in one
+// place (catalog-normalize + catalog-ontology) avoids a divergent copy.
+const DOC_BUILDER = (() => {
+  const strip = (src) => src
+    .replace(/^\s*import\s+[^;]+;\s*$/gm, '')
+    .replace(/\bexport\s+(?=(?:const|let|function|class)\b)/g, '')
+    .replace(/^\s*export\s*\{[^}]*\};?\s*$/gm, '');
+  return strip(fs.readFileSync(new URL('./catalog-ontology.mjs', import.meta.url), 'utf8'))
+    + '\n' + strip(fs.readFileSync(new URL('./catalog-normalize.mjs', import.meta.url), 'utf8'));
+})();
+
 const VALIDATE = `
+const crypto = require('crypto');
+${DOC_BUILDER}
 const body = $input.first().json.body ?? $input.first().json ?? {};
-const docs = Array.isArray(body.docs) ? body.docs : [];
+const docs = Array.isArray(body.docs) ? body.docs.slice() : [];
+const products = Array.isArray(body.products) ? body.products : [];
+for (const p of products) {
+  try { docs.push(buildProductDoc(p)); }
+  catch (e) { docs.push({ row: { id: p && p.id }, error: 'buildProductDoc: ' + e.message }); }
+}
 const out = [];
 for (let i = 0; i < docs.length; i++) {
   const d = docs[i] || {};
