@@ -161,7 +161,7 @@ JOIN current w ON w.id = e."workflowId"
 JOIN execution_data ed ON ed."executionId" = e.id
 WHERE NOT EXISTS (SELECT 1 FROM token_cost_log t WHERE t.execution_id = e.id)
 ORDER BY e.id ASC
-LIMIT 50
+LIMIT 500
 `.trim();
 
 // Decodes n8n's execution_data.data — plain JSON, or n8n's "flatted" array
@@ -176,11 +176,11 @@ LIMIT 50
 // protection (a reference that points back into its own expansion resolves
 // to undefined instead of recursing forever).
 const EXTRACT_CODE = `
-// Pricing: per 1M tokens, matching the AI OPS ai_models registry row for
-// gemini-3.5-flash-lite (0.0001 / 0.0004 per 1K). The AI OPS connector trusts
-// cost_usd when present, so this must agree with the registry or the report's
-// "token value" and its reprice command disagree.
-const PRICING = { 'gemini-3.5-flash-lite': { in: 0.10, cached: 0.01, out: 0.40 } };
+// Pricing: per 1M tokens, aligned with the AI Studio bill for
+// gemini-3.5-flash-lite (effective ~$0.24 in / ~$1.50 out; cached ~$0.03).
+// The AI OPS connector trusts cost_usd when present, so this must agree with
+// the registry or the report's "token value" and its reprice command disagree.
+const PRICING = { 'gemini-3.5-flash-lite': { in: 0.24, cached: 0.03, out: 1.50 } };
 function resolve(table) {
   const memo = new Map();
   function res(v) {
