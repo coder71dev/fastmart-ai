@@ -420,7 +420,7 @@ battery.push(['catalog: 50ml Dr Althea price is the 50ml price, not the from-pri
   const { json } = await postChat({ message: 'Dr Althea 345 Relief Cream 50ml er dam koto?', profile: { skin: 'Combination', age: '25-34' } });
   const r = json?.reply ?? '';
   const ids = cardsOf(json).map((c) => Number(c.id));
-  return { ok: ids.includes(685) && /2,?050/.test(r), detail: `ids=${ids.join(',')} | ${r.slice(0, 140)}` };
+  return { ok: ids.includes(685) && /(?:2,?050|২,?০৫০)/.test(r), detail: `ids=${ids.join(',')} | ${r.slice(0, 140)}` };
 }]);
 battery.push(['catalog: "similar" follow-up excludes the source product', 'catalog', false, async () => {
   const cid = 'tmp-eval-sim-' + RUN;
@@ -505,7 +505,7 @@ battery.push(['remembers earlier detail across turns', 'memory', false, async ()
 // product (id/name/image/price), a time of exactly "morning" or "night", and
 // a non-empty role label (e.g. "Cleanser").
 battery.push(['build a routine: returns a routine block with real products', 'routine', true, async () => {
-  const { json } = await postChat({ message: 'build me a full skincare routine for oily skin', profile: { skin: 'Oily', concern: 'Acne', budget: 'Under Tk 3000' } });
+  const { json } = await postChat({ message: 'build me a full skincare routine for oily skin', profile: { skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under Tk 3000' } });
   const routine = routineOf(json);
   const steps = [...(routine?.morning ?? []), ...(routine?.night ?? [])];
   const validStep = (s) => s && s.product && Number(s.product.id) > 0 && String(s.product.name ?? '').length > 0 && String(s.role ?? '').length > 0;
@@ -514,7 +514,7 @@ battery.push(['build a routine: returns a routine block with real products', 'ro
   return { ok: !!routine && allValid && validTimes, detail: `morning=${routine?.morning?.length ?? 0}, night=${routine?.night?.length ?? 0}` };
 }]);
 battery.push(['routine turn never also emits a plain product-grid', 'routine', true, async () => {
-  const { json } = await postChat({ message: 'build me a morning and night routine for dry skin', profile: { skin: 'Dry', concern: 'Dryness', budget: 'Under Tk 3000' } });
+  const { json } = await postChat({ message: 'build me a morning and night routine for dry skin', profile: { skin: 'Dry', age: '25-34', concern: 'Dryness', budget: 'Under Tk 3000' } });
   const routine = routineOf(json);
   const grid = cardsOf(json);
   // The routine block replaces the grid for this turn (dev/prompts.js WIDGET
