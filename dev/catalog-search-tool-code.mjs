@@ -564,7 +564,10 @@ for (var i = 0; i < hydrated.length; i++) {
   seenIds[r.id] = true;
   var dVariantQty = d && Array.isArray(d.variant) ? d.variant.reduce(function (sum, v) { return sum + num(v.qty); }, 0) : 0;
   var liveInStock = d ? (d.in_stock !== false || dVariantQty > 0) : (r.in_stock !== false);
-  if (p.inStockOnly !== false && d && !liveInStock) continue;
+  // Drop out-of-stock rows even when the live check is unavailable: the index
+  // row is then the only stock signal. The old d && condition let a stale
+  // out-of-stock row through and the model presented it as available.
+  if (p.inStockOnly !== false && !liveInStock) continue;
   var price = d ? (num(d.calculable_price) || num(d.main_price)) : num(r.price);
   var stroked = d ? num(d.stroked_price) : num(r.stroked_price);
   var save = Math.max(0, stroked - price);

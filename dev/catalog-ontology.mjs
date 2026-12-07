@@ -588,9 +588,15 @@ export function resolveOntology(p) {
   if (!p.size) p.size = parseSizeToken(p.query);
   p.mustNot = [...new Set(p.mustNot.map((t) => String(t).trim()).filter(Boolean))];
   p.softTerms = [...new Set([...terms].map((t) => normalize(t)).filter(Boolean))];
+  // A customer typing a product name ("Insight Pro Concealer Palette",
+  // "Dr Althea 345 Relief Cream 50ml") is doing an identity lookup, not a
+  // generic browse. Without this, name similarity has weight 0 and a similar
+  // product (e.g. the Corrector palette) can outrank the exact one.
+  const productNameLike = /(?:^|\s)(?:[A-Z0-9][\w&'’.-]*)(?:\s+[A-Z0-9][\w&'’.-]*){2,}/.test(p.query);
   const mode = p.action === 'similar' ? 'similar'
     : hits.some((h) => h.kind === 'ingredient') ? 'ingredient'
     : /\b(best|top|new|cheap|popular|discount|deal|offer)\b/i.test(p.query) ? 'ranking'
+    : productNameLike ? 'identity'
     : p.category ? 'category'
     : 'generic';
   p.mode = mode;

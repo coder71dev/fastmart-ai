@@ -1369,6 +1369,31 @@ if (profileAsk.length && !wantsVariant && !wantsApproval && !doCheckout) {
   } catch {}
 }
 out.blocks = blocks;
+// Deterministic price backstop for a requested size: the model sometimes
+// answers "50ml er dam koto" with a description and never quotes the requested
+// size's price (live 2026-12-07 catalog eval, Dr Althea 685). Use the emitted
+// product card's own variant price and append it when absent.
+try {
+  const cmSize = String((($('Prepare Input').first().json || {}).chatInput) || '');
+  const sm = cmSize.match(/(\d+(?:\.\d+)?)\s*(ml|m\\s*l|g|gm|gms|gram(?:s)?|oz|ounce(?:s)?|pc|pcs|piece(?:s)?)\\b/i);
+  if (sm) {
+    const want = (sm[1] + sm[2]).toLowerCase().replace(/\\s+/g, '');
+    const grid = blocks.find((b) => b && (b.type === 'product-grid' || b.type === 'product-carousel'));
+    const products = (grid && Array.isArray(grid.products)) ? grid.products : [];
+    for (const p of products) {
+      const vs = Array.isArray(p.variants) ? p.variants : [];
+      const hit = vs.find((v) => String(v.name || '').toLowerCase().replace(/\\s+/g, '') === want);
+      if (hit && Number(hit.price) > 0) {
+        const amount = '\\u09f3' + Math.round(Number(hit.price)).toLocaleString('en-US');
+        if (!replyTxt.includes(amount)) {
+          const line = String(hit.name) + ' \\u2014 ' + amount;
+          if (!replyTxt.includes(line)) replyTxt = replyTxt.trim() + '\\n' + line;
+        }
+        break;
+      }
+    }
+  }
+} catch {}
 // Deterministic backstop for the same reason as stripRedundantProductLines below
 // and the exhausted-iterations salvage elsewhere in this codebase: the prompt
 // asks the model not to emit suggestions on a variant-picker/approval/checkout
