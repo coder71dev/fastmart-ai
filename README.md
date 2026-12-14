@@ -292,6 +292,29 @@ node dev/fix-workflow-sharing.mjs --names specialist-cart,tool-search-products,t
 STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs
 ```
 
+`--recreate` renames exactly **one** row per name (active + newest). If a name has duplicates,
+it says so and refuses to touch the others — collapse them first with the repair script below.
+
+### Webhook returns 404 “Published version not found for workflow with id …”
+
+On n8n 3.x a webhook serves the workflow's **published version**, not just an `active` flag. If
+`activeVersionId` dangles (which repeated self-heal/recreate cycles can cause), every request
+404s — and it usually hits several unrelated workflows at once, not just one. A restart is what
+surfaces it: while n8n runs it keeps serving from memory, then rebuilds the registry from the DB.
+
+The same corruption makes `sync.mjs` abort half-deployed with
+`insert or update on table "shared_workflow" violates foreign key constraint`. Repair the rows
+(duplicates + orphans), then redeploy — `sync.mjs` activates each workflow, which writes the
+published version n8n serves:
+
+```bash
+docker exec fastmart-n8n-postgres pg_dump -U n8n fastmart_n8n | gzip > /www/backup/n8n-pre-fix-$(date +%F-%H%M).sql.gz
+node dev/repair-n8n-state.mjs            # report only
+node dev/repair-n8n-state.mjs --apply    # collapse duplicate names, clear orphan share rows
+STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs
+node dev/eval-harness.mjs --webhook https://ai.perfectobd.com/webhook/spike/agent-chat --store https://admin.perfectobd.com
+```
+
 **Database alignment.** `sync.mjs`/`deploy.mjs` read the n8n **app** DB from the n8n container
 (`DB_POSTGRESDB_DATABASE`), and `setup-catalog`/`sync-catalog` use the DB that contains
 `chat_memory_fastmart` (the PostgreSQL credential's DB). They can differ — production commonly
@@ -335,6 +358,7 @@ Each newly inserted `token_cost_log` row is POSTed as a signed `usage.recorded` 
 | `dev/bootstrap-creds.mjs` | First run only: creates the owner account and credentials |
 | `dev/create-webhook-jwt-cred.mjs` | First run only: creates/updates the webhook's JWT Auth credential from `N8N_WEBHOOK_JWT_SECRET` |
 | `dev/deploy.mjs` | Deploys workflow JSONs (auto-detects the n8n owner) |
+| `dev/repair-n8n-state.mjs` | Repairs a corrupted n8n DB: collapses duplicate workflow names, clears orphan `shared_workflow`/`project_relation` rows that make CREATE fail its FK check, deactivates orphaned rows holding webhook paths. `--apply` to write |
 | `dev/eval-harness.mjs` | Eval battery — 14 test cases (`--group hitl` for the human-in-the-loop ones) |
 | `dev/prod-bench.mjs` | Latency and token cost benchmark |
 | `dev/model-config.mjs` | Swap models without editing workflow code |

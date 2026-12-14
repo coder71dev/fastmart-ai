@@ -176,10 +176,40 @@ async function clearWorkflow(id) {
     // and stop the row from re-activating.
     try { psql(`DELETE FROM webhook_entity WHERE "workflowId" = ${sqlStr(id)};`); }
     catch (e) { console.log('  WARN: webhook row cleanup failed: ' + e.message); }
+    // The share row is what a later CREATE trips over: n8n inserts a new
+    // shared_workflow row for the new id and the FK check fails once this row
+    // points at a workflow/project that no longer exists. A workflow that is
+    // being rebuilt has no shares worth keeping.
+    try { psql(`DELETE FROM shared_workflow WHERE "workflowId" = ${sqlStr(id)};`); }
+    catch (e) { console.log('  WARN: share row cleanup failed: ' + e.message); }
     try { psql(`UPDATE workflow_entity SET active = false WHERE id = ${sqlStr(id)};`); }
     catch (e) { console.log('  WARN: active flag cleanup failed: ' + e.message); }
   }
   return del.status;
+}
+
+// A half-broken DB makes n8n's own CREATE fail with
+//   insert or update on table "shared_workflow" violates foreign key constraint
+// because shared_workflow / project_relation still reference deleted rows.
+// Clear just those orphans and retry ONCE — a retry loop here would keep
+// hammering a genuinely broken instance.
+function repairOrphanRows() {
+  const fixes = [
+    ['shared_workflow orphans', `DELETE FROM shared_workflow sw
+      WHERE NOT EXISTS (SELECT 1 FROM workflow_entity w WHERE w.id = sw."workflowId")
+         OR NOT EXISTS (SELECT 1 FROM project p WHERE p.id = sw."projectId");`],
+    ['shared_workflow duplicates', `DELETE FROM shared_workflow a USING shared_workflow b
+      WHERE a."workflowId" = b."workflowId" AND a."projectId" = b."projectId" AND a.ctid > b.ctid;`],
+    ['project_relation orphans', `DELETE FROM project_relation pr
+      WHERE NOT EXISTS (SELECT 1 FROM project p WHERE p.id = pr."projectId")
+         OR NOT EXISTS (SELECT 1 FROM "user" u WHERE u.id = pr."userId");`],
+    ['webhook_entity orphans', `DELETE FROM webhook_entity we
+      WHERE NOT EXISTS (SELECT 1 FROM workflow_entity w WHERE w.id = we."workflowId");`],
+  ];
+  for (const [label, sql] of fixes) {
+    try { const out = psql(sql); if (out) console.log(`  ${label}: ${out}`); }
+    catch (e) { console.log(`  WARN: ${label} cleanup failed: ${e.message}`); }
+  }
 }
 
 async function activateWorkflow(id, versionId) {
@@ -197,8 +227,18 @@ async function recreateWorkflow(wf, oldId, noActivate) {
   console.log(`  recreating ${wf.name} (cleaning ${ids.length} row(s): ${ids.join(', ') || 'none'})`);
   for (const id of ids) console.log(`  cleared ${id} (${await clearWorkflow(id)})`);
 
-  const { status, json } = await api('POST', '/workflows', wf);
-  if (status !== 200) throw new Error(`recreate ${wf.name} failed: ${status} ${JSON.stringify(json).slice(0, 300)}`);
+  let { status, json } = await api('POST', '/workflows', wf);
+  if (status >= 500 && /shared_workflow/.test(JSON.stringify(json))) {
+    console.log('  CREATE hit a shared_workflow FK — clearing orphan share rows, retrying once');
+    repairOrphanRows();
+    ({ status, json } = await api('POST', '/workflows', wf));
+  }
+  if (status !== 200) {
+    throw new Error(
+      `recreate ${wf.name} failed: ${status} ${JSON.stringify(json).slice(0, 300)}\n` +
+      '  The DB still has inconsistent share/project rows. Run: node dev/repair-n8n-state.mjs --apply — then rerun node dev/sync.mjs.',
+    );
+  }
   const newId = json.data.id;
   const versionId = json.data.versionId;
   if (noActivate) {
@@ -286,9 +326,15 @@ async function main() {
       }
       if (attempt.status !== 200) throw new Error(`PATCH ${wf.name} failed: ${attempt.status} ${JSON.stringify(resp)}`);
     } else {
-      const { status, json } = await api('POST', '/workflows', wf);
+      let created = await api('POST', '/workflows', wf);
+      if (created.status >= 500 && /shared_workflow/.test(JSON.stringify(created.json))) {
+        console.log('  CREATE hit a shared_workflow FK — clearing orphan share rows, retrying once');
+        repairOrphanRows();
+        created = await api('POST', '/workflows', wf);
+      }
+      const { status, json } = created;
       resp = json;
-      if (status !== 200) throw new Error(`POST ${wf.name} failed: ${status} ${JSON.stringify(resp)}`);
+      if (status !== 200) throw new Error(`POST ${wf.name} failed: ${status} ${JSON.stringify(json)}`);
       id = resp.data.id;
     }
     const versionId = resp.data.versionId;

@@ -68,13 +68,28 @@ try {
       // Rename the corrupt workflow out of the way; sync.mjs will create a
       // fresh one (ALLOW_NEW_WORKFLOW=1) with new version rows and rebuild
       // every reference to its new id.
+      //
+      // EXACTLY ONE row, never "all rows with this name". An earlier version
+      // of this script had no id filter: with duplicate names (which repeated
+      // self-heals produce) it renamed every live row at once, leaving no
+      // workflow called e.g. "agent-chat (prod webhook)" and sending sync.mjs
+      // down the first-run/create path. Verified live 2026-12-14.
+      const ids = psql(`SELECT id FROM workflow_entity WHERE name = ${q(name)}
+        ORDER BY active DESC, "updatedAt" DESC, "createdAt" DESC;`).split(/\r?\n/).filter(Boolean);
+      if (!ids.length) { console.log(`\n${name}: NOT FOUND`); continue; }
+      if (ids.length > 1) {
+        console.log(`\n${name}: ${ids.length} rows — renaming only ${ids[0]}.`);
+        console.log('  run: node dev/repair-n8n-state.mjs --apply   to collapse the duplicates');
+      }
+      const id = ids[0];
       if (DRY) {
-        const found = psql(`SELECT id, name FROM workflow_entity WHERE name = ${q(name)};`);
-        console.log(`\n${name}: ${found ? 'would rename -> ' + name + ' (orphaned <date>)' : 'NOT FOUND'}`);
+        console.log(`  would rename ${id} -> ${name} (orphaned <date>)`);
         continue;
       }
-      const renamed = psql(`UPDATE workflow_entity SET name = name || ' (orphaned ' || to_char(now(),'YYYY-MM-DD') || ')' WHERE name = ${q(name)} AND name NOT LIKE '% (orphaned %' RETURNING id, name;`);
-      console.log(`\n${name}: ${renamed ? 'renamed -> ' + renamed.split('\t')[1] + ' (' + renamed.split('\t')[0] + ')' : 'NOT FOUND / already orphaned'}`);
+      const renamed = psql(`UPDATE workflow_entity
+        SET name = name || ' (orphaned ' || to_char(now(),'YYYY-MM-DD') || ')'
+        WHERE id = ${q(id)} RETURNING id, name;`);
+      console.log(`\n${name}: ${renamed ? 'renamed -> ' + renamed.split('\t')[1] + ' (' + renamed.split('\t')[0] + ')' : 'NOT RENAMED'}`);
       continue;
     }
 
