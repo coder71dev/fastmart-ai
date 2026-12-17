@@ -188,7 +188,7 @@ if (toolWf) {
     const q = 'niacinamide serum 50ml under 1200';
     const shared = parseRequest({ query: q });
     const tool = await parseTool({ query: q });
-    for (const k of ['mode', 'softTerms', 'mustNot', 'categoryTerms', 'minPrice', 'maxPrice', 'color', 'barcode', 'spf', 'paLevel']) {
+    for (const k of ['mode', 'softTerms', 'mustNot', 'categoryTerms', 'minPrice', 'maxPrice', 'color', 'barcode', 'spf', 'paLevel', 'sort']) {
       assert.deepEqual(tool[k], shared[k], k);
     }
   });
@@ -278,6 +278,31 @@ if (toolWf) {
     const out = await buildSql({ query: 'top rated serum' });
     assert.ok(out.sql.includes('p.rating > 0'));
     assert.ok(/ORDER BY p\.rating DESC, p\.reviews DESC/.test(out.sql));
+  });
+
+  test('parser: ranking phrases infer their sort without the model', () => {
+    assert.equal(parseRequest({ query: 'top selling products' }).sort, 'popularity');
+    assert.equal(parseRequest({ query: 'best sellers' }).sort, 'popularity');
+    assert.equal(parseRequest({ query: 'most popular products' }).sort, 'popularity');
+    assert.equal(parseRequest({ query: 'newest products' }).sort, 'newest');
+    assert.equal(parseRequest({ query: 'discounted products' }).sort, 'discount');
+    assert.equal(parseRequest({ query: 'cheapest products' }).sort, 'price_asc');
+    assert.equal(parseRequest({ query: 'best value serum' }).sort, 'value');
+    assert.equal(parseRequest({ query: 'top selling products', sort: 'relevance' }).sort, 'relevance');
+  });
+
+  await testAsync('SQL: top selling products ranks by sold, no relevance prefix', async () => {
+    const out = await buildSql({ query: 'top selling products' });
+    assert.equal(out.parsed.sort, 'popularity');
+    assert.ok(/ORDER BY p\.sold DESC/.test(out.sql), 'sold order');
+    assert.ok(!/ORDER BY score DESC, p\.sold DESC/.test(out.sql), 'no relevance prefix');
+  });
+
+  await testAsync('SQL: top selling in a category still scopes by category', async () => {
+    const out = await buildSql({ query: 'top selling serums' });
+    assert.equal(out.parsed.sort, 'popularity');
+    assert.ok(out.sql.includes("p.category ILIKE '%serum%'"), 'category scope');
+    assert.ok(/ORDER BY p\.sold DESC/.test(out.sql));
   });
 }
 

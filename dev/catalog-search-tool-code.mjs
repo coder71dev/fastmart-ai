@@ -178,10 +178,15 @@ function parseRequest(raw) {
   }
   var query = String(pick('query', 'input', 'message', 'task', 'request') || '').trim();
   var action = String(pick('action') || 'search').toLowerCase();
-  // "highest rated products" / "top rated serum" carries the sort intent in the
-  // query itself — don't rely on the model passing sort:"rating". An explicit
-  // sort still wins below.
-  var inferredSort = /\b(?:highest|top|best|most)[\s-]+(?:rated|rating|reviewed|reviews?)\b|\bsort(?:ed)?\s+by\s+rating\b/i.test(query) ? 'rating' : 'relevance';
+  // Ranking wording carries the sort intent in the query itself — don't rely
+  // on the model passing sort. An explicit sort still wins below.
+  var inferredSort = 'relevance';
+  if (/\b(?:highest|top|best|most)[\s-]+(?:rated|rating|reviewed|reviews?)\b|\bsort(?:ed)?\s+by\s+rating\b/i.test(query)) inferredSort = 'rating';
+  else if (/\b(?:best|top|most)[\s-]*(?:sell(?:ing|ers?)|sold)\b|\b(?:most|top)\s+popular\b|\bpopular\s+(?:products?|items?)\b|\btrending\b/i.test(query)) inferredSort = 'popularity';
+  else if (/\b(?:newest|latest|new arrivals?|just arrived|new products?)\b/i.test(query)) inferredSort = 'newest';
+  else if (/\b(?:discounted|discount|on sale|flash sale|sale (?:products?|items?|ones?))\b/i.test(query)) inferredSort = 'discount';
+  else if (/\b(?:cheapest|lowest price|lowest priced)\b/i.test(query)) inferredSort = 'price_asc';
+  else if (/\b(?:best value|value for money)\b/i.test(query)) inferredSort = 'value';
   // A product-type word in the query is a real scope, not just a ranking hint.
   // Without this, sort=popularity returns the store's best-selling cosmetics
   // regardless of "moisturizer" (verified live 2026-11-29).
