@@ -297,10 +297,18 @@ it says so and refuses to touch the others — collapse them first with the repa
 
 ### Webhook returns 404 “Published version not found for workflow with id …”
 
-On n8n 3.x a webhook serves the workflow's **published version**, not just an `active` flag. If
-`activeVersionId` dangles (which repeated self-heal/recreate cycles can cause), every request
-404s — and it usually hits several unrelated workflows at once, not just one. A restart is what
-surfaces it: while n8n runs it keeps serving from memory, then rebuilds the registry from the DB.
+On n8n 2.40 (verified on 2.40.7) a webhook serves the workflow's **published version**, not just
+an `active` flag: `workflow_entity.activeVersionId` must match a `workflow_history.versionId`
+row. If it dangles (repeated self-heal/recreate cycles can cause it, and so can a process
+restart/registry rebuild or n8n's own history cleanup — no deploy is needed for the 404 to
+start), every request 404s, and it can hit several unrelated workflows at once. Production
+evidence 2026-12-13: `agent-chat` had zero executions for ~22h while `token-cost-log` kept
+running every 30 minutes, so n8n was up — only the webhook's published-version pointer was bad.
+
+`node dev/sync.mjs` verify now fails if ANY active workflow has a dangling `activeVersionId` (or
+none), so a bad state is caught before success is reported. The repair script's report shows the
+same list, and `--apply` re-activates those workflows over the n8n REST API when it can find a
+real history version.
 
 The same corruption makes `sync.mjs` abort half-deployed with
 `insert or update on table "shared_workflow" violates foreign key constraint`. Repair the rows

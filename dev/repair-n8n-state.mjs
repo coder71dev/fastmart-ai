@@ -22,9 +22,12 @@
 //   node dev/repair-n8n-state.mjs --apply    # clean up
 //   node dev/sync.mjs                        # then redeploy (publishes versions)
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 
 const APPLY = process.argv.includes('--apply');
 const CONTAINER = process.env.PG_CONTAINER || 'fastmart-n8n-postgres';
+const N8N_CONTAINER = process.env.N8N_CONTAINER || 'fastmart-n8n';
+const REST = (process.env.N8N_REST_URL || 'http://localhost:5678/rest').replace(/\/+$/, '');
 const USER = process.env.PG_USER || 'n8n';
 
 function n8nDb() {
@@ -57,6 +60,31 @@ const q = (s) => "'" + String(s == null ? '' : s).replace(/'/g, "''") + "'";
 const rowsOf = (text) => text.split(/\r?\n/).filter(Boolean).map((l) => l.split('\t'));
 const n = (sql) => Number(psql(sql) || 0);
 
+// ---- n8n REST (owner cookie) — used only to re-activate a dangling workflow ----
+let _cookie = '';
+function ownerCookie() {
+  if (_cookie) return _cookie;
+  const secret = spawnSync('docker', ['exec', N8N_CONTAINER, 'printenv', 'N8N_USER_MANAGEMENT_JWT_SECRET'], { encoding: 'utf8' }).stdout.trim();
+  if (!secret) throw new Error(`empty N8N_USER_MANAGEMENT_JWT_SECRET from container ${N8N_CONTAINER}`);
+  const [id, email, password] = psql(`SELECT id, email, password FROM "user" WHERE "roleSlug" = 'global:owner' LIMIT 1;`).split('\t');
+  if (!id) throw new Error('no global owner user');
+  const hash = crypto.createHash('sha256').update(`${email}:${password}`).digest('base64').substring(0, 10);
+  const b64 = (x) => Buffer.from(x).toString('base64url');
+  const payload = { id, hash, usedMfa: false, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 };
+  const si = b64(JSON.stringify({ alg: 'HS256', typ: 'JWT' })) + '.' + b64(JSON.stringify(payload));
+  _cookie = 'n8n-auth=' + si + '.' + crypto.createHmac('sha256', secret).update(si).digest('base64url');
+  return _cookie;
+}
+async function activateWorkflow(id, versionId) {
+  const res = await fetch(`${REST}/workflows/${encodeURIComponent(id)}/activate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie() },
+    body: JSON.stringify({ versionId }),
+  });
+  const text = await res.text();
+  return { ok: res.ok, status: res.status, body: text.slice(0, 300) };
+}
+
 function hasColumn(table, column) {
   return psql(
     `SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=${q(table)} AND column_name=${q(column)} LIMIT 1;`,
@@ -74,7 +102,7 @@ try {
   const HAS_SHARES = hasTable('shared_workflow');
   const HAS_RELATIONS = hasTable('project_relation');
   const HAS_WEBHOOKS = hasTable('webhook_entity');
-  // n8n 3.x serves a webhook from the workflow's PUBLISHED version, stored as
+  // n8n 2.40+ serves a webhook from the workflow's PUBLISHED version, stored as
   // workflow_history."versionId" = workflow_entity."activeVersionId".
   const HAS_HISTORY = hasTable('workflow_history')
     && hasColumn('workflow_history', 'versionId')
@@ -193,6 +221,57 @@ try {
     }
   }
   console.log(`  deactivated ${liveOrphans.length} orphaned row(s) so they stop holding webhook paths`);
+
+  // 4. re-activate any remaining active row whose published-version pointer is
+  //    dangling. Deleting rows (steps 2-3) fixes the duplicates, but a single
+  //    row can still have activeVersionId = (missing history row) — that is
+  //    what makes every webhook call 404 "Published version not found".
+  //    Activation writes a valid published version into n8n's registry; a
+  //    plain DB update would not reload the in-memory webhook registry.
+  if (!HAS_HISTORY) {
+    console.log('  published versions: workflow_history not found — skipped');
+  } else {
+    const still = rowsOf(psql(`SELECT w.id, w.name, coalesce(w."activeVersionId",'')
+      FROM workflow_entity w
+      WHERE w.active = true AND (w."activeVersionId" IS NULL OR NOT EXISTS (
+        SELECT 1 FROM workflow_history h
+        WHERE h."workflowId" = w.id AND h."versionId" = w."activeVersionId"))
+      ORDER BY w.name;`));
+    if (!still.length) console.log('  published versions: all active workflows point at a real history row');
+    for (const [id, name, av] of still) {
+      let versionId = '';
+      try {
+        // Prefer the row's current versionId when it exists in history; else
+        // fall back to its newest history version.
+        versionId = psql(`SELECT w."versionId" FROM workflow_entity w
+          WHERE w.id = ${q(id)} AND w."versionId" IS NOT NULL
+            AND EXISTS (SELECT 1 FROM workflow_history h
+                        WHERE h."workflowId" = w.id AND h."versionId" = w."versionId");`);
+        if (!versionId) {
+          versionId = psql(`SELECT "versionId" FROM workflow_history
+            WHERE "workflowId" = ${q(id)} ORDER BY "createdAt" DESC LIMIT 1;`);
+        }
+      } catch (e) {
+        console.log(`  ${name} (${id}): could not find a history version: ${e.message}`);
+        continue;
+      }
+      if (!versionId) {
+        console.log(`  ${name} (${id}): no history version to publish — redeploy it (node dev/sync.mjs) or archive it`);
+        continue;
+      }
+      try {
+        const res = await activateWorkflow(id, versionId);
+        if (res.ok) {
+          console.log(`  re-activated ${name} (${id}) at published version ${versionId}`);
+        } else {
+          console.log(`  re-activate ${name} (${id}) FAILED: ${res.status} ${res.body}` +
+            (/permission|not found/i.test(res.body) ? ` — try: node dev/fix-workflow-sharing.mjs --names "${name}"` : ''));
+        }
+      } catch (e) {
+        console.log(`  re-activate ${name} (${id}) FAILED: ${e.message}`);
+      }
+    }
+  }
 
   console.log('\nDone. Now run: STORE_BASE_URL=https://admin.perfectobd.com node dev/sync.mjs');
   console.log('sync.mjs patches each remaining row and ACTIVATES it, which writes the published version n8n serves.');

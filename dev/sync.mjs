@@ -295,6 +295,32 @@ function verify(ids) {
     // over something unrelated to the workflows themselves.
   }
 
+  // Every ACTIVE workflow must point at a real published version. n8n 2.40
+  // serves a webhook from workflow_history (activeVersionId), so a dangling
+  // pointer makes every request 404 "Published version not found for workflow
+  // with id ..." until the workflow is activated again - and that can happen
+  // without any deploy (process restart/registry rebuild, history cleanup).
+  // Check the whole instance, not only this repo's workflows: an unmanaged
+  // active workflow (token-cost-log, quality-eval, ...) with a dangling
+  // pointer is the same outage waiting to happen.
+  try {
+    const hasHistory = psql(`SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='workflow_history' LIMIT 1;`) === '1';
+    if (hasHistory) {
+      const dangling = psql(`SELECT w.id, w.name, coalesce(w."activeVersionId",'')
+        FROM workflow_entity w
+        WHERE w.active = true AND (w."activeVersionId" IS NULL OR NOT EXISTS (
+          SELECT 1 FROM workflow_history h
+          WHERE h."workflowId" = w.id AND h."versionId" = w."activeVersionId"))
+        ORDER BY w.name;`).split(/\r?\n/).filter(Boolean);
+      for (const line of dangling) {
+        const [id, name, av] = line.split('\u0001');
+        problems.push(`active workflow "${name}" (${id}) has dangling activeVersionId ${av || '(null)'} — its webhook would 404 "Published version not found". Re-activate it: node dev/sync.mjs (managed ones) or node dev/repair-n8n-state.mjs --apply`);
+      }
+    }
+  } catch (e) {
+    problems.push('could not verify published versions: ' + e.message);
+  }
+
   if (problems.length) {
     console.error('\nVERIFY FAILED:');
     for (const p of problems) console.error('  - ' + p);
