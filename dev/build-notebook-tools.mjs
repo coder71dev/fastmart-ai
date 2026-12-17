@@ -171,6 +171,11 @@ const floor = scored.length ? Math.max(minSim, scored[0].sim - margin) : minSim;
 // product"). These gates do not remove any example type — they only stop an
 // unrelated one from being applied.
 const msg = String(req.text || '').toLowerCase();
+// A profile-form answer "Do you have allergy?: No ..." must not count as the
+// customer saying they have an allergy (live 2026-12-17 exec 58297: the
+// allergy-skin example matched a NO answer and the skin quiz/product blocks
+// were suppressed). Strip that label+No pair before applying the gates.
+const msgGate = msg.replace(/(?:do you have\\s+)?allerg\\w*\\s*\\??\\s*[:\\-]?\\s*(?:no|na|nai|nei|না|নেই)\\b/gi, ' ');
 const ENTRY_GATES = {
   'pores': /pore|gorter|gorto|ছিদ্র|গর্ত/i,
   'allergy-skin': /allerg|rash|itch|react|এলার্জি|অ্যালার্জি|চুলকানি/i,
@@ -186,7 +191,7 @@ const ENTRY_GATES = {
   'dabo-hidden-tag': /dabo|hidden|ট্যাগ/i,
 };
 const examples = scored
-  .filter(x => x.sim >= floor && (!ENTRY_GATES[x.r.entry_key] || ENTRY_GATES[x.r.entry_key].test(msg)))
+  .filter(x => x.sim >= floor && (!ENTRY_GATES[x.r.entry_key] || ENTRY_GATES[x.r.entry_key].test(msgGate)))
   .slice(0, k);
 const golden = rows.filter(r => r.golden_rule && r.lesson);
 

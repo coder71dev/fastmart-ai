@@ -960,8 +960,18 @@ try {
   // allergy) with a Yes answer is the same golden-rule case as saying it in
   // the message - treat it as a safety match so no products are shown.
   const profAllergy = Object.keys(knownProfile).some((k) => /allerg/i.test(k) && /^(yes|true|ha|hae|হ্যাঁ)/i.test(String(knownProfile[k] || '').trim()));
-  safetyMatched = ['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbm.includes(k))
-    || reaction.test(msg)
+  // But a NO answer must not trigger it: the profile form submission text is
+  // "Do you have allergy?: No · Skin Type: Dry · Age: 25-34", whose "allergy"
+  // word matched the reaction regex and the allergy-skin notebook gate, which
+  // cleared the product cards (live 2026-12-17 exec 58297 - customer answered
+  // No and got a recommendation with zero product blocks).
+  const profAllergyNo = Object.keys(knownProfile).some((k) => /allerg/i.test(k) && /^(no|na|nai|nei|না|নেই|false)$/i.test(String(knownProfile[k] || '').trim()));
+  const formAllergyNo = /allerg\\w*\\s*\\??\\s*[:\\-]\\s*(?:no|na|nai|nei|না|নেই)\\b/i.test(msg);
+  const noAllergy = profAllergyNo || formAllergyNo;
+  const msgForReaction = msg.replace(/(?:do you have\\s+)?allerg\\w*\\s*\\??\\s*[:\\-]?\\s*(?:no|na|nai|nei|না|নেই)\\b/gi, ' ');
+  const nbmSafe = noAllergy ? nbm.filter((k) => k !== 'allergy-skin') : nbm;
+  safetyMatched = ['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbmSafe.includes(k))
+    || reaction.test(msgForReaction)
     || notAvailable.test(msg)
     || profAllergy;
   notAvailableMatched = notAvailable.test(msg);
