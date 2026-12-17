@@ -74,6 +74,11 @@ try {
   const HAS_SHARES = hasTable('shared_workflow');
   const HAS_RELATIONS = hasTable('project_relation');
   const HAS_WEBHOOKS = hasTable('webhook_entity');
+  // n8n 3.x serves a webhook from the workflow's PUBLISHED version, stored as
+  // workflow_history."versionId" = workflow_entity."activeVersionId".
+  const HAS_HISTORY = hasTable('workflow_history')
+    && hasColumn('workflow_history', 'versionId')
+    && hasColumn('workflow_history', 'workflowId');
   const hasArchived = hasColumn('workflow_entity', 'isArchived');
   // Set on duplicate/orphan rows so they also leave n8n's archived list path,
   // not just active=false. Older n8n schemas have no isArchived column.
@@ -93,11 +98,23 @@ try {
     WHERE NOT EXISTS (SELECT 1 FROM workflow_entity w WHERE w.id = we."workflowId");`);
   const dupNames = rowsOf(psql(`SELECT name, count(*) FROM workflow_entity
     GROUP BY name HAVING count(*)>1 ORDER BY 2 DESC, 1;`));
+  // Active rows whose published version no longer exists: every webhook call
+  // 404s "Published version not found for workflow with id ..." until the
+  // workflow is activated again. This is data, not code — it can appear
+  // without any deploy (process restart/registry rebuild, history cleanup).
+  const dangling = !HAS_HISTORY ? [] : rowsOf(psql(`SELECT w.id, w.name, coalesce(w."activeVersionId",'')
+    FROM workflow_entity w
+    WHERE w.active = true AND (w."activeVersionId" IS NULL OR NOT EXISTS (
+      SELECT 1 FROM workflow_history h
+      WHERE h."workflowId" = w.id AND h."versionId" = w."activeVersionId"))
+    ORDER BY w.name;`));
 
   console.log(`\nshared_workflow: ${orphanShares} orphan row(s), ${dupShares} duplicated key(s)`);
   console.log(`project_relation: ${orphanRelations} orphan row(s)`);
   console.log(`webhook_entity:   ${orphanWebhooks} orphan row(s)`);
   console.log(`duplicate workflow names: ${dupNames.length}`);
+  console.log(`dangling published versions: ${dangling.length}`);
+  for (const [id, name, av] of dangling) console.log(`  ${id}  ${name}  activeVersionId=${av || '(null)'}`);
 
   for (const [name, count] of dupNames) {
     console.log(`\n"${name}" — ${count} rows:`);
