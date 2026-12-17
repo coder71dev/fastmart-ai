@@ -128,8 +128,13 @@ const conversationId = (body.conversation_id ?? body.conversationId ?? '').toStr
 const turnId = conversationId + ':' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const profile = (body.profile && typeof body.profile === 'object') ? body.profile : null;
 const evalMode = body.eval === true || body.eval === 'true';
+// An action-only turn (the widget taps approval/variant without typing a
+// message) must NOT look like a greeting: turning an empty message into "Hi"
+// made the model answer the greeting and ignore the CUSTOMER ACTION line
+// (live 2026-12-17, conversation asst-mxr4vh0p3zt08w).
+const hasAction = body.action && typeof body.action === 'object';
 if (!msgRaw) {
-  msgRaw = 'Hi';
+  msgRaw = hasAction ? '(customer tapped a button)' : 'Hi';
 }
 if (!userId) {
   return [{ json: { error: 'user_id is required', status: 400 }, pairedItem: { item: 0 } }];
@@ -770,14 +775,13 @@ function toCard(p) {
     // computes "is this variant purchasable" for both that and in_stock below.
     const vars = Array.isArray(p.variant) ? p.variant.map((v) => ({ id: Number(v.id) || 0, name: String(v.variant ?? v.name ?? ''), price: Number(v.discount_price ?? v.price ?? 0) || 0, qty: Number(v.qty) || 0 })).filter((v) => v.id) : [];
     const desc = String(p.short_description ?? p.description ?? '').replace(/<[^>]+>/g, '').replace(/\\s+/g, ' ').trim().slice(0, 300) || null;
-    // The store's v3 detail reports the PARENT as in_stock=false / current_stock=0
-    // for a variant product even when one of its SIZES has real stock (e.g.
-    // product 1 is parent in_stock=false with a 30ml variant qty=13) - so this is
-    // "is ANYTHING about this product purchasable", not just the parent flag.
-    // snake_case to match what the widget's own toCard() already reads off a raw
-    // store product (p.in_stock) - the chat block is just another product source.
+    // The store's own in_stock flag is authoritative (same flag the storefront
+    // uses to show Out of Stock). Variant qty can be stale while the parent is
+    // in_stock=false - ~105 products are in that state on production - and
+    // letting variant qty override the flag made the routine/grid show
+    // stock-out products the customer then cannot see as available.
     const parentOut = p.in_stock === false || p.in_stock === 0 || p.in_stock === '0';
-    const inStock = !parentOut || vars.some((v) => v.qty > 0);
+    const inStock = !parentOut;
     // variant_product (not just hasVariants) because the widget's OWN toCard()
     // (perfecto-ai-demo.html) decides whether a card needs a size choice by
     // checking p.variant_product / p.variant / p.choice_options - the raw store
@@ -1052,6 +1056,59 @@ try {
     }
   }
 } catch {}
+// Deterministic action execution: when a human-in-the-loop tap resumes the
+// turn (approval approved / variant selected), the model is supposed to call
+// cart-add itself. Live 2026-12-17 (conversation asst-mxr4vh0p3zt08w) an
+// approval-approved tap sent an empty message, the model answered as if the
+// customer said "Hi", and the approved items were silently never added. The
+// customer tapped a button, so execute the exact approved action here when no
+// cart-add call happened at all this turn.
+let autoAdded = [];
+try {
+  const piAct = $('Prepare Input').first().json || {};
+  const act = piAct.action;
+  const actInt = (v) => { const n = parseInt(String(v == null ? '' : v), 10); return Number.isFinite(n) && n > 0 ? n : 0; };
+  const actStr = (v) => String(v == null ? '' : v).trim().slice(0, 60);
+  if (act && userId) {
+    // Skip any product the model already tried to cart-add this turn, so a
+    // partial model run is completed instead of duplicated.
+    const attempted = new Set();
+    try {
+      for (const st of ($('AI Agent').first().json.intermediateSteps || [])) {
+        if (String(st && st.action && st.action.tool || '') === 'cart-add') {
+          const ti = (st.action && st.action.toolInput) || {};
+          const pid0 = actInt(ti.product_id);
+          if (pid0) attempted.add(pid0);
+        }
+      }
+    } catch {}
+    const postAdd = async (pid, qty, variant) => {
+      let url = base + '/api/v3/carts/add?user_id=' + encodeURIComponent(userId) + '&id=' + pid + '&quantity=' + qty;
+      if (variant) url += '&variant=' + encodeURIComponent(variant);
+      const r = await call(url, { method: 'POST' });
+      return !!(r && (r.result === true || /added successfully/i.test(JSON.stringify(r))));
+    };
+    if (act.type === 'approval' && String(act.decision) === 'approve') {
+      const list = Array.isArray(act.items) ? act.items.filter((x) => x && actInt(x.product_id) && !attempted.has(actInt(x.product_id))).slice(0, 10) : [];
+      for (const it of list) {
+        const pid = actInt(it.product_id);
+        const qty = Math.max(1, Math.min(10, actInt(it.quantity) || 1));
+        const variant = actStr(it.variant);
+        const ok = await postAdd(pid, qty, variant);
+        autoAdded.push({ product_id: pid, name: String(it.name || ''), ok });
+      }
+      if (autoAdded.length) cartAddRan = true;
+    } else if (act.type === 'variant-selected') {
+      const pid = actInt(act.product_id);
+      if (pid && !attempted.has(pid)) {
+        const qty = Math.max(1, Math.min(10, actInt(act.quantity) || 1));
+        const ok = await postAdd(pid, qty, actStr(act.variant));
+        autoAdded.push({ product_id: pid, name: '', ok });
+        cartAddRan = true;
+      }
+    }
+  }
+} catch {}
 // Deterministic routine backstop: the orchestrator is asked to map
 // product_discovery's ids to times/roles via META_ROUTINE_JSON, but live
 // 2026-12-07 it answered "build me a full skincare routine for oily skin" with
@@ -1271,6 +1328,21 @@ if ((doCart || doCheckout) && userId) {
         ai_session_id: userId,
         ai_conversation_id: out.conversation_id,
       });
+      if (autoAdded.length) {
+        const okIds = new Set(autoAdded.filter((x) => x.ok && x.product_id).map((x) => x.product_id));
+        const addedNames = rows.filter((r) => okIds.has(r.product_id)).map((r) => r.name);
+        const outline = addedNames.length ? addedNames : autoAdded.filter((x) => x.ok).map((x) => x.name).filter(Boolean);
+        let custMsg1 = '';
+        try { custMsg1 = String((($('Prepare Input').first().json || {}).chatInput) || ''); } catch {}
+        const bn1 = looksBengali(custMsg1);
+        if (outline.length) {
+          replyTxt = bn1
+            ? (outline.join(', ') + ' আপনার ব্যাগে যোগ করা হয়েছে।')
+            : ('Added ' + outline.join(', ') + ' to your bag.');
+        } else if (autoAdded.some((x) => !x.ok)) {
+          replyTxt = bn1 ? 'দুঃখিত, ব্যাগে যোগ করা গেল না।' : "Sorry, I couldn't add those items to your bag just now.";
+        }
+      }
       replyTxt = guardTotal(replyTxt, total);
       // A single cart-add: quote ITS real cart price, not a price the model
       // invented. Verified prod 4467/4487: the reply said ৳1,450 for product
@@ -1354,7 +1426,6 @@ if (wantsApproval && approvalMeta && Array.isArray(approvalMeta.items)) {
   const safeItems = [];
   let firstNeedsSize = null;
   for (const x of rawItems) {
-    if (x.variant) { safeItems.push(x); continue; }
     let hasVariants = false;
     let obj = null;
     try {
@@ -1362,8 +1433,19 @@ if (wantsApproval && approvalMeta && Array.isArray(approvalMeta.items)) {
       obj = det && Array.isArray(det.data) ? det.data[0] : (det && det.data && typeof det.data === 'object' ? det.data : null);
       hasVariants = Array.isArray(obj && obj.variant) && obj.variant.length > 0;
     } catch {}
+    // Never show an out-of-stock product in the approval list - the store's
+    // in_stock flag is the same one the storefront shows as Out of Stock.
+    if (obj && (obj.in_stock === false || obj.in_stock === 0 || obj.in_stock === '0')) continue;
+    // Use the live product's own name/price, not the model's copy - live
+    // 2026-12-17 the model sent real ids with WRONG names (id 1405 Purito
+    // Cleanser was labelled "CeraVe Hydrating Cleanser"), so the approval asked
+    // the customer to confirm products that were not the ones added.
+    const liveName = obj && obj.name ? String(obj.name).trim() : '';
+    const livePrice = obj ? (Number(obj.calculable_price ?? obj.nonformated_price ?? obj.main_price ?? obj.price) || 0) : 0;
+    const item = Object.assign({}, x, { name: liveName || x.name, price: livePrice || x.price });
+    if (item.variant) { safeItems.push(item); continue; }
     if (hasVariants) { if (!firstNeedsSize) firstNeedsSize = obj; continue; }
-    safeItems.push(x);
+    safeItems.push(item);
   }
   if (safeItems.length) {
     blocks.push({ type: 'approval', action: String(approvalMeta.action || 'cart-add'), summary: String(approvalMeta.summary || 'Confirm this cart change').slice(0, 200), items: safeItems, approveLabel: 'Add to cart', denyLabel: 'Cancel' });

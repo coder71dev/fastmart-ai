@@ -587,7 +587,10 @@ for (var i = 0; i < hydrated.length; i++) {
   if (seenIds[r.id]) continue;
   seenIds[r.id] = true;
   var dVariantQty = d && Array.isArray(d.variant) ? d.variant.reduce(function (sum, v) { return sum + num(v.qty); }, 0) : 0;
-  var liveInStock = d ? (d.in_stock !== false || dVariantQty > 0) : (r.in_stock !== false);
+  // Trust the store's in_stock flag: stale variant qty on an in_stock=false
+  // product must not surface a stock-out item (the storefront shows those as
+  // Out of Stock).
+  var liveInStock = d ? (d.in_stock !== false) : (r.in_stock !== false);
   // Drop out-of-stock rows even when the live check is unavailable: the index
   // row is then the only stock signal. The old d && condition let a stale
   // out-of-stock row through and the model presented it as available.
