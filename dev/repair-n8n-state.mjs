@@ -75,6 +75,9 @@ try {
   const HAS_RELATIONS = hasTable('project_relation');
   const HAS_WEBHOOKS = hasTable('webhook_entity');
   const hasArchived = hasColumn('workflow_entity', 'isArchived');
+  // Set on duplicate/orphan rows so they also leave n8n's archived list path,
+  // not just active=false. Older n8n schemas have no isArchived column.
+  const archive = hasArchived ? ', "isArchived" = true' : '';
   console.log(`tables: shared_workflow=${HAS_SHARES} project_relation=${HAS_RELATIONS} webhook_entity=${HAS_WEBHOOKS} isArchived=${hasArchived}`);
 
   // ---- what is wrong ---------------------------------------------------------
