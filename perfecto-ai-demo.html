@@ -1841,9 +1841,10 @@
           },
           profileObj() {
             const o = {};
-            if (this.profile.skin) o.skin = this.profile.skin;
-            if (this.profile.concern) o.concern = this.profile.concern;
-            if (this.profile.budget) o.budget = this.profile.budget;
+            for (const k of Object.keys(this.profile || {})) {
+              const v = this.profile[k];
+              if (v != null && String(v).trim() !== "") o[k] = v;
+            }
             return Object.keys(o).length ? o : null;
           },
           get profileChips() {
@@ -2637,11 +2638,9 @@
             if (a.length === 2) return a[0] + " & " + a[1];
             return a.slice(0, -1).join(", ") + " & " + a[a.length - 1];
           },
-          // profile-questions form submit — only skin/concern/budget are real
-          // profile fields (what CUSTOMER PROFILE and profileObj() both use); any
-          // other field key the admin-editable question list might define in the
-          // future still rides along in the action for the backend to use, it
-          // just isn't persisted into the local profile/localStorage here.
+          // profile-questions form submit — persist and re-send EVERY answer,
+          // including age and any custom field the admin-editable question list
+          // defines (e.g. allergy), so the backend sees them on later turns too.
           submitProfileAnswers(b, ans) {
             const answers = {};
             for (const f of b.fields || []) {
@@ -2650,10 +2649,7 @@
               if (v) answers[f.key] = v;
             }
             if (!Object.keys(answers).length) return;
-            const known = { skin: answers.skin, concern: answers.concern, budget: answers.budget };
-            const patch = {};
-            for (const k of ["skin", "concern", "budget"]) if (known[k]) patch[k] = known[k];
-            if (Object.keys(patch).length) this.setProfile(patch);
+            this.setProfile(answers);
             const label = (b.fields || []).map((f) => answers[f.key]).filter(Boolean).join(", ") || "Continue";
             return this.sendAction(label, { type: "profile-answers", answers });
           },

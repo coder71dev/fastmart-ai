@@ -172,8 +172,8 @@ Emitted on a general product-recommendation turn (browsing, "what should I use f
   "submitLabel": "Continue" }
 ```
 
-- The agent never writes this JSON itself — it only decides *which* fields are missing, as a `META_PROFILE_ASK: ["skin type", "concern", "budget"]` footer line (allowed values are exactly those three strings). The workflow's Code node turns that into the block above.
-- `fields` (label wording, `type`, `options`) are **not hardcoded** — they're read live from an n8n Data Table ("Profile Questions Table") keyed by `field_key` (`skin` | `concern` | `budget`), so an admin can add, reword, or remove a question (or add a new profile field entirely) from n8n's own Data Tables UI with no code change or redeploy. If a wanted field has no row in the table (table missing, empty, or incomplete), that field is silently dropped from `fields`, and if none end up with a row, the block isn't emitted at all — the agent's own prose question (plain text, no block) still covers it, so a misconfigured table degrades gracefully rather than breaking the turn.
+- The agent never writes this JSON itself — it only decides *which* built-in fields are missing, as a `META_PROFILE_ASK: ["skin type", "concern", "budget"]` footer line (allowed values are the four built-in strings: `skin type` | `age` | `concern` | `budget`). The workflow's Code node turns that into the block above.
+- `fields` (label wording, `type`, `options`) are **not hardcoded** — they're read live from an n8n Data Table ("Profile Questions Table") keyed by `field_key` (`skin` | `age` | `concern` | `budget` plus any staff-added key such as `allergy`), ordered by `sort_order`, so an admin can add, reword, or remove a question (or add a new profile field entirely) from n8n's own Data Tables UI with no code change or redeploy. Whenever the form is shown, every active row is included — the built-in fields the agent asked for plus any other active field not already answered (e.g. `allergy`), and already-answered fields are skipped. A `key: yes` answer for an allergy field is treated like the customer saying they have an allergy (no products; notebook golden rules apply). If a wanted field has no row in the table (table missing, empty, or incomplete), that field is silently dropped from `fields`, and if none end up with a row, the block isn't emitted at all — the agent's own prose question (plain text, no block) still covers it, so a misconfigured table degrades gracefully rather than breaking the turn.
 - `suggestions` is empty on a turn that emits this block (same reasoning as `variant-picker`/`approval` — the form itself is the next step).
 
 #### What the widget sends back
@@ -184,7 +184,7 @@ The tap posts a normal turn with all answered fields at once:
 { "type": "profile-answers", "answers": { "skin": "Oily", "concern": "Acne", "budget": "Under Tk 1500" } }
 ```
 
-The workflow merges `answers` straight into the saved customer profile (same shape/keys as the request body's own `profile` field — see above) before the agent's context is built, so `CURRENT SHOPPING CONTEXT` already reflects the new answers on the resumed turn. The agent is told the form was just submitted and proceeds straight to the recommendation using it — it does not ask again or re-render the form.
+The workflow merges **every** `answers` key straight into the saved customer profile (same shape/keys as the request body's own `profile` field — see above; any custom field key rides along, not only `skin`/`age`/`concern`/`budget`) before the agent's context is built, so `CURRENT SHOPPING CONTEXT` already reflects the new answers on the resumed turn (extra keys appear as `| Allergy: Yes` etc. after the built-in fields). The agent is told the form was just submitted and proceeds straight to the recommendation using it — it does not ask again or re-render the form.
 
 ## Human-in-the-loop (variant-picker / approval)
 

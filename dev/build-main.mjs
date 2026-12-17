@@ -245,13 +245,15 @@ function buildActionLine(a) {
     return 'CUSTOMER ACTION: variant-selected product_id=' + pid + ' variant=' + (optName(a.variant) || '(none)') + ' quantity=' + (intOf(a.quantity) || 1) + '. Call cart-add now with these exact values, then confirm what was added.';
   }
   if (t === 'profile-answers') {
-    // The widget submits all of skin/concern/budget at once from the
-    // profile-questions block (built in RESPONSE_CODE from the admin-editable
-    // Data Table) - answers are merged into CUSTOMER PROFILE below directly
-    // (same keys as the regular body.profile field), so this line is just a
-    // short nudge, not a repeat of the values.
+    // The widget submits every field from the profile-questions block at once
+    // (built in RESPONSE_CODE from the admin-editable Data Table) - answers
+    // are merged into CUSTOMER PROFILE below directly (same keys as the
+    // regular body.profile field), so this line is just a short nudge, not a
+    // repeat of the values. Accept ANY key, not only the four built-in ones:
+    // a staff-added table row (e.g. allergy) must not make the submission
+    // look empty and lose the turn.
     const ans = (a.answers && typeof a.answers === 'object') ? a.answers : {};
-    if (!ans.skin && !ans.age && !ans.concern && !ans.budget) return '';
+    if (!Object.values(ans).some((v) => String(v == null ? '' : v).trim() !== '')) return '';
     return 'CUSTOMER ACTION: the customer just submitted the profile-questions form - CUSTOMER PROFILE above already reflects their answers. Proceed with the recommendation now using it; do not ask again.';
   }
   if (t === 'approval') {
@@ -275,15 +277,17 @@ const actionLine = buildActionLine(action);
 // this merge the CUSTOMER PROFILE line below would still say "not provided"
 // on the very turn the customer just answered.
 const submittedAnswers = (action && action.type === 'profile-answers' && action.answers && typeof action.answers === 'object') ? action.answers : null;
-const effProfile = {
-  skin: (submittedAnswers && submittedAnswers.skin) || (profile && profile.skin) || null,
-  age: (submittedAnswers && submittedAnswers.age) || (profile && profile.age) || null,
-  concern: (submittedAnswers && submittedAnswers.concern) || (profile && profile.concern) || null,
-  budget: (submittedAnswers && submittedAnswers.budget) || (profile && profile.budget) || null,
-  // Optional: only the storefront can supply it today, but when present the
-  // reply uses স্যার or ম্যাম instead of the neutral স্যার/ম্যাম.
-  gender: (submittedAnswers && submittedAnswers.gender) || (profile && profile.gender) || null,
-};
+// Keep EVERY profile key, not just the four built-in ones: the profile form is
+// backed by the admin-editable profile_questions Data Table, so a staff-added
+// field (e.g. allergy) must reach the model via CUSTOMER PROFILE, not be
+// dropped here. Submitted answers win over the saved profile for THIS turn.
+const effProfile = {};
+for (const src of [profile || {}, submittedAnswers || {}]) {
+  for (const k of Object.keys(src)) {
+    const v = src[k];
+    if (v != null && String(v).trim() !== '') effProfile[k] = v;
+  }
+}
 
 const parts = [];
 parts.push('[guest cart user: ' + userId + ']');
@@ -303,11 +307,19 @@ parts.push(cartTxt);
 // per field is what lets the orchestrator tell "nothing known yet" apart from
 // "this turn just has no CUSTOMER PROFILE block", and ask for exactly the
 // fields actually missing instead of guessing or re-asking ones it already has.
+// Extra keys (any staff-added profile_questions field, e.g. allergy) are shown
+// too, so the orchestrator can use them in the reply. Built-in keys keep their
+// fixed slots so the prompt's "not provided" checks still work.
+const BUILTIN_PROFILE_KEYS = new Set(['skin', 'age', 'concern', 'budget', 'gender', 'sex']);
+const profileExtras = Object.keys(effProfile)
+  .filter((k) => !BUILTIN_PROFILE_KEYS.has(k))
+  .map((k) => k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) + ': ' + effProfile[k]);
 parts.push('CUSTOMER PROFILE: Skin: ' + (effProfile.skin || 'not provided') +
   ' | Age: ' + (effProfile.age || 'not provided') +
   ' | Concern: ' + (effProfile.concern || 'not provided') +
   ' | Budget: ' + (effProfile.budget || 'not provided') +
-  (effProfile.gender ? ' | Gender: ' + effProfile.gender : ''));
+  (effProfile.gender ? ' | Gender: ' + effProfile.gender : '') +
+  (profileExtras.length ? ' | ' + profileExtras.join(' | ') : ''));
 
 if (actionLine) parts.push(actionLine);
 
@@ -940,9 +952,14 @@ try {
   const msg = String((($('Prepare Input').first().json || {}).chatInput) || '');
   const reaction = /\\b(allergy|allergic|rash|itching|itchy|react(?:s|ion|ions)?)\\b|chulkani|suite kore na|suit kore na|suit na|লাল হয়ে|এলার্জি|চুলকানি|র্যাশ|প্রতিক্রিয়া/i;
   const notAvailable = /(whitening|ফর্সা|fairness|glass ?skin|milia|freckle|gorter|গর্ত|pore.?fill)/i;
+  // A staff-added profile question like "Do you have allergy?" (field_key
+  // allergy) with a Yes answer is the same golden-rule case as saying it in
+  // the message - treat it as a safety match so no products are shown.
+  const profAllergy = Object.keys(knownProfile).some((k) => /allerg/i.test(k) && /^(yes|true|ha|hae|হ্যাঁ)/i.test(String(knownProfile[k] || '').trim()));
   safetyMatched = ['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbm.includes(k))
     || reaction.test(msg)
-    || notAvailable.test(msg);
+    || notAvailable.test(msg)
+    || profAllergy;
   notAvailableMatched = notAvailable.test(msg);
 } catch {}
 if (safetyMatched) profileAsk = [];
@@ -1417,16 +1434,23 @@ if (profileAsk.length && !wantsVariant && !wantsApproval && !doCheckout) {
   try {
     const keyOf = { 'skin type': 'skin', age: 'age', concern: 'concern', budget: 'budget' };
     const wantedKeys = profileAsk.map((f) => keyOf[f]).filter(Boolean);
+    // The four fields the orchestrator knows how to request. Any OTHER active
+    // row in the admin-editable table (e.g. allergy) is included too whenever
+    // the form is shown, so adding a question in the n8n Data Table UI is all
+    // it takes - no code change or redeploy. Already-answered fields are
+    // skipped, same rule as the built-in ones.
+    const BUILTIN_KEYS = ['skin', 'age', 'concern', 'budget'];
     const rows = $('Profile Questions Table').all().map((it) => it.json);
     const fields = rows
-      .filter((r) => wantedKeys.includes(String(r.field_key || '').trim()))
       .map((r) => ({
         key: String(r.field_key || '').trim(),
         label: String(r.label || '').trim(),
         type: String(r.field_type || 'select').trim() || 'select',
         options: String(r.options || '').split(',').map((o) => o.trim()).filter(Boolean),
       }))
-      .filter((f) => f.key && f.label);
+      .filter((f) => f.key && f.label)
+      .filter((f) => !String(knownProfile[f.key] || '').trim())
+      .filter((f) => wantedKeys.includes(f.key) || !BUILTIN_KEYS.includes(f.key));
     if (fields.length) {
       blocks.push({ type: 'profile-questions', fields, submitLabel: 'Continue' });
       wantsProfileAsk = true;
