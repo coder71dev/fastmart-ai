@@ -304,6 +304,20 @@ if (toolWf) {
     assert.ok(out.sql.includes("p.category ILIKE '%serum%'"), 'category scope');
     assert.ok(/ORDER BY p\.sold DESC/.test(out.sql));
   });
+
+  test('parser: object-only input {"sort":"popularity"} does not become the query', () => {
+    const p = parseRequest({ query: '{"sort":"popularity"}' });
+    assert.equal(p.sort, 'popularity');
+    assert.equal(p.query, '');
+  });
+
+  await testAsync('SQL: {"sort":"popularity"} with no query ranks globally by sold', async () => {
+    const out = await buildSql({ input: '{"sort":"popularity"}' });
+    assert.equal(out.parsed.sort, 'popularity');
+    assert.equal(out.parsed.query, 'popular products');
+    assert.ok(/ORDER BY p\.sold DESC/.test(out.sql), 'sold order');
+    assert.ok(!/ORDER BY score DESC, p\.sold DESC/.test(out.sql), 'no relevance prefix');
+  });
 }
 
 // ---- catalog-index SQL: column/value count + one-statement facets ----------

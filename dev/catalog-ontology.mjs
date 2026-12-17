@@ -442,6 +442,24 @@ export function parseRequest(raw) {
     }
   }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) obj = { query: String(obj == null ? '' : obj) };
+  // Same JSON-query handling as the built Parse node: an object-only call like
+  // {"sort":"popularity"} must not leave the raw JSON string as the query.
+  if (typeof obj.query === 'string' && /^[\[{]/.test(obj.query.trim())) {
+    const rawQ = obj.query;
+    try {
+      const inner = JSON.parse(rawQ);
+      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+        const hasText = ['query', 'input', 'message', 'task', 'request'].some((k) => inner[k] != null && inner[k] !== '');
+        obj = Object.assign({}, obj, inner);
+        if (!hasText) {
+          obj.query = '';
+          for (const k of ['input', 'message', 'task', 'request']) {
+            if (typeof obj[k] === 'string' && obj[k].trim() === String(rawQ).trim()) obj[k] = '';
+          }
+        }
+      }
+    } catch (e) {}
+  }
 
   const pick = (...keys) => {
     for (const k of keys) {

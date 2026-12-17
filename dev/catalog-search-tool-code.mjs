@@ -170,7 +170,24 @@ function parseRequest(raw) {
   }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) obj = { query: String(obj == null ? '' : obj) };
   if (typeof obj.query === 'string' && /^[\[{]/.test(obj.query.trim())) {
-    try { var inner = JSON.parse(obj.query); obj = Object.assign({}, obj, inner); } catch (e) {}
+    var rawQ = obj.query;
+    try {
+      var inner = JSON.parse(rawQ);
+      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+        // If the inner JSON carries no text field (e.g. {"sort":"popularity"}),
+        // do NOT keep the JSON text as the search query — that turned a pure
+        // ranking into a semantic search and returned non-top-sellers (live
+        // 2026-12-17: search_catalog({"sort":"popularity"}) gave sold=10 items).
+        var hasText = ['query', 'input', 'message', 'task', 'request'].some(function (k) { return inner[k] != null && inner[k] !== ''; });
+        obj = Object.assign({}, obj, inner);
+        if (!hasText) {
+          obj.query = '';
+          ['input', 'message', 'task', 'request'].forEach(function (k) {
+            if (typeof obj[k] === 'string' && obj[k].trim() === String(rawQ).trim()) obj[k] = '';
+          });
+        }
+      }
+    } catch (e) {}
   }
   function pick() {
     for (var i = 0; i < arguments.length; i++) { var v = obj[arguments[i]]; if (v != null && v !== '') return v; }
