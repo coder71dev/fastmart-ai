@@ -178,6 +178,10 @@ function parseRequest(raw) {
   }
   var query = String(pick('query', 'input', 'message', 'task', 'request') || '').trim();
   var action = String(pick('action') || 'search').toLowerCase();
+  // "highest rated products" / "top rated serum" carries the sort intent in the
+  // query itself — don't rely on the model passing sort:"rating". An explicit
+  // sort still wins below.
+  var inferredSort = /\b(?:highest|top|best|most)[\s-]+(?:rated|rating|reviewed|reviews?)\b|\bsort(?:ed)?\s+by\s+rating\b/i.test(query) ? 'rating' : 'relevance';
   // A product-type word in the query is a real scope, not just a ranking hint.
   // Without this, sort=popularity returns the store's best-selling cosmetics
   // regardless of "moisturizer" (verified live 2026-11-29).
@@ -243,7 +247,7 @@ function parseRequest(raw) {
     minPrice: isFinite(minPrice) ? minPrice : null,
     maxPrice: isFinite(maxPrice) ? maxPrice : null,
     inStockOnly: !(obj.in_stock_only === false || obj.in_stock_only === 'false' || obj.in_stock_only === 0 || obj.in_stock_only === '0'),
-    sort: String(obj.sort || 'relevance').toLowerCase(),
+    sort: String(obj.sort || inferredSort).toLowerCase(),
     limit: Math.max(1, Math.min(20, parseInt(obj.limit, 10) || 6)),
     productId: obj.product_id != null ? parseInt(obj.product_id, 10) : (obj.productId != null ? parseInt(obj.productId, 10) : (obj.id != null ? parseInt(obj.id, 10) : null)),
     barcode: barcode,
@@ -408,7 +412,13 @@ var sort = p.sort || 'relevance';
 // it; otherwise put relevance first so "best-selling K-beauty" cannot return
 // unrelated top sellers. Pure "best sellers" stays a global sold ranking.
 var qNorm = String(p.query || '').toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
-var genericRanking = qNorm === 'popular products' || /^(best|top|popular|trending|new|newest|discount|deals?|offers?|sale|best selling|best sellers?)( (products?|items?|ones?|selling|sellers?))*$/.test(qNorm);
+// Strip ranking filler words: if nothing scoped remains ("highest rated
+// products", "best sellers"), it is a GLOBAL ranking, not a semantic search
+// that should put score ahead of the requested sort. Without this,
+// "highest rated products" set relevanceFirst=true and returned rating:0
+// products with the best semantic score instead of the actual top ratings.
+var qCore = qNorm.replace(/\b(?:show|me|find|give|get|list|please|the|a|an|all|some|any|of|in|on|by|with|for|and|products?|items?|ones?|highest|top|best|most|rated|rating|ratings|reviewed|reviews?|review|selling|sellers?|seller|popular|trending|new|newest|latest|cheap|cheapest|lowest|discount|discounted|deals?|offers?|sale|price|priced)\b/g, ' ').replace(/\s+/g, ' ').trim();
+var genericRanking = qCore === '' || qNorm === 'popular products' || /^(best|top|popular|trending|new|newest|discount|deals?|offers?|sale|best selling|best sellers?)( (products?|items?|ones?|selling|sellers?))*$/.test(qNorm);
 var relevanceFirst = !genericRanking && !(p.categoryTerms && p.categoryTerms.length);
 var rankPrefix = relevanceFirst ? 'score DESC, ' : '';
 var orderBy;
@@ -422,6 +432,15 @@ else if (sort === 'discount') { orderBy = rankPrefix + 'p.discount_percent DESC'
 else if (sort === 'value') { orderBy = 'p.price_per_unit ASC NULLS LAST'; outerOrder = 'price ASC NULLS LAST'; }
 else if (sort === 'deal') { orderBy = rankPrefix + 'p.flash_deal DESC, score DESC'; outerOrder = rankPrefix + 'flash_deal DESC, score DESC'; }
 else { orderBy = 'score DESC, p.rating DESC'; outerOrder = 'score DESC'; }
+
+// A rating ranking must only contain products that actually have a rating.
+// Without this, the list gets padded with rating:0 (no reviews yet) rows once
+// the rated matches run out, and the customer is shown "highest rated" items
+// with no stars at all. Format() has the same guard on the live rating.
+if (sort === 'rating') {
+  strict.push('p.rating > 0');
+  fb.push('p.rating > 0');
+}
 
 var sql;
 if (sim) {
@@ -574,6 +593,9 @@ for (var i = 0; i < hydrated.length; i++) {
   var stock = d ? (dVariantQty > 0 ? dVariantQty : num(d.current_stock)) : num(r.stock);
   var rating = d ? num(d.rating) : num(r.rating);
   var reviews = d ? (num(d.total_reviews) || num(d.rating_count)) : num(r.reviews);
+  // Live re-check for a rating ranking: the index rating can be stale, and a
+  // rating:0 product must never pad a "highest rated" answer.
+  if (p.sort === 'rating' && !(rating > 0)) continue;
   // A shade product (lipstick) has variants that are shade names, not sizes.
   // Do not render them as "sizes:".
   var isShadeProduct = Array.isArray(r.shades) && r.shades.length > 0 && (!Array.isArray(r.sizes) || r.sizes.length === 0);
@@ -614,6 +636,10 @@ for (var i = 0; i < hydrated.length; i++) {
 }
 
 if (!rows.length || !picked.length) {
+  if (p.sort === 'rating') {
+    var noRated = 'NO RATING DATA - no in-stock product with a real customer rating matched "' + (p.query || '') + '". Do NOT invent or imply a "highest rated" product and do NOT show unrated products as the highest rated. Tell the customer the store does not have enough reviews yet to rank by rating, and offer to recommend by popularity/best-sellers instead.';
+    return [{ json: { text: noRated + '\nMETA_PRODUCT_IDS: none', logSql: logSql(noRated, 0, 0, true) } }];
+  }
   var why = rows.length ? 'the matches are out of stock or filtered out' : 'nothing matched';
   var none = 'CATALOG SEARCH: no products for "' + (p.query || '') + '" — ' + why + '. Do NOT say the product does not exist; offer a broader request or a different category.';
   return [{ json: { text: none + '\nMETA_PRODUCT_IDS: none', logSql: logSql(none, 0, 0, true) } }];

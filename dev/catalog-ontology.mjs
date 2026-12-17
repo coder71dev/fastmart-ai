@@ -453,6 +453,10 @@ export function parseRequest(raw) {
   const query = String(pick('query', 'input', 'message', 'task', 'request') || '').trim();
   const actionRaw = String(pick('action') || 'search').toLowerCase();
   const action = ['search', 'similar', 'facets', 'shades'].includes(actionRaw) ? actionRaw : 'search';
+  // "highest rated products" / "top rated serum" carries the sort intent in the
+  // query itself — don't rely on the model passing sort:"rating". An explicit
+  // sort still wins below.
+  const inferredSort = /\b(?:highest|top|best|most)[\s-]+(?:rated|rating|reviewed|reviews?)\b|\bsort(?:ed)?\s+by\s+rating\b/i.test(query) ? 'rating' : 'relevance';
 
   // A product-type word is a real scope, so "best-selling moisturizers" cannot
   // return the store's best-selling cosmetics (live 2026-11-29).
@@ -519,7 +523,7 @@ export function parseRequest(raw) {
     minPrice: Number.isFinite(minPrice) ? minPrice : null,
     maxPrice: Number.isFinite(maxPrice) ? maxPrice : null,
     inStockOnly: !(obj.in_stock_only === false || obj.in_stock_only === 'false' || obj.in_stock_only === 0 || obj.in_stock_only === '0'),
-    sort: String(obj.sort || 'relevance').toLowerCase(),
+    sort: String(obj.sort || inferredSort).toLowerCase(),
     limit: Math.max(1, Math.min(20, parseInt(obj.limit, 10) || 6)),
     productId: obj.product_id != null ? parseInt(obj.product_id, 10) : (obj.productId != null ? parseInt(obj.productId, 10) : (obj.id != null ? parseInt(obj.id, 10) : null)),
     barcode,

@@ -257,6 +257,28 @@ if (toolWf) {
     const out = await buildSql({ query: 'best k-beauty', sort: 'popularity' });
     assert.ok(out.sql.includes('ORDER BY score DESC, p.sold DESC'), 'relevance then sold');
   });
+
+  test('parser: "highest rated products" infers sort=rating', () => {
+    const p = parseRequest({ query: 'highest rated products' });
+    assert.equal(p.sort, 'rating');
+    assert.equal(parseRequest({ query: 'top rated serum' }).sort, 'rating');
+    assert.equal(parseRequest({ query: 'most reviewed cream' }).sort, 'rating');
+    assert.equal(parseRequest({ query: 'serum', sort: 'popularity' }).sort, 'popularity');
+  });
+
+  await testAsync('SQL: highest rated excludes unrated and ranks by rating', async () => {
+    const out = await buildSql({ query: 'highest rated products' });
+    assert.equal(out.parsed.sort, 'rating');
+    assert.ok(out.sql.includes('p.rating > 0'), 'rating filter');
+    assert.ok(/ORDER BY p\.rating DESC, p\.reviews DESC/.test(out.sql), 'rating order');
+    assert.ok(!/ORDER BY score DESC, p\.rating DESC/.test(out.sql), 'no relevance prefix');
+  });
+
+  await testAsync('SQL: top rated in a category still ranks by rating', async () => {
+    const out = await buildSql({ query: 'top rated serum' });
+    assert.ok(out.sql.includes('p.rating > 0'));
+    assert.ok(/ORDER BY p\.rating DESC, p\.reviews DESC/.test(out.sql));
+  });
 }
 
 // ---- catalog-index SQL: column/value count + one-statement facets ----------
