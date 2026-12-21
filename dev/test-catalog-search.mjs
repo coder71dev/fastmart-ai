@@ -87,6 +87,16 @@ test('color + shade terms', () => {
   assert.ok(colorTags('801PeachPink 817BrideRed').includes('pink'));
   assert.equal(matchOntology('red lipstick').some((h) => h.kind === 'color' && h.canonical === 'red'), true);
 });
+test('color: a "Red" line in a product name is not a hard color filter', () => {
+  const shot = parseRequest({ query: 'Medicube Red Acne Body Peeling Shot' });
+  assert.equal(shot.color, null);
+  assert.equal(shot.mode, 'identity');
+  assert.ok(shot.softTerms.includes('red'), 'still a soft boost');
+  assert.equal(parseRequest({ query: 'Medicube Red Acne Body Wash' }).color, null);
+  assert.equal(parseRequest({ query: 'red lipstick' }).color, 'red');
+  assert.equal(parseRequest({ query: 'maroon lip gloss' }).color, 'maroon');
+  assert.equal(parseRequest({ query: 'show me something', color: 'red' }).color, 'red');
+});
 test('ingredient mode + size + budget', () => {
   const p = parseRequest({ query: 'niacinamide serum 50ml under 1200' });
   assert.equal(p.mode, 'ingredient');
@@ -211,6 +221,13 @@ if (toolWf) {
     assert.ok(out.sql.includes("x->>'value')::numeric = 50"));
     assert.ok(out.sql.includes('p.price <= 1000'));
     assert.ok(out.sql.includes("p.ingredients ILIKE '%fragrance%'"));
+  });
+
+  await testAsync('SQL: product name with "Red" is not filtered by color', async () => {
+    const out = await buildSql({ query: 'Medicube Red Acne Body Peeling Shot' });
+    assert.equal(out.parsed.color, null);
+    assert.equal(out.parsed.mode, 'identity');
+    assert.ok(!out.sql.includes("p.colors && ARRAY['red']"));
   });
 
   await testAsync('SQL: barcode lookup', async () => {

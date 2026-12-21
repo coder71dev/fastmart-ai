@@ -544,6 +544,7 @@ export function parseRequest(raw) {
     category: obj.category ? String(obj.category).trim() : null,
     brand: obj.brand ? String(obj.brand).trim() : null,
     color: obj.color ? String(obj.color).trim().toLowerCase() : null,
+    explicitColor: !!obj.color,
     size,
     minPrice: Number.isFinite(minPrice) ? minPrice : null,
     maxPrice: Number.isFinite(maxPrice) ? maxPrice : null,
@@ -570,6 +571,10 @@ export function resolveOntology(p) {
   // Only meaning-bearing kinds become soft facet boosts. Form/routine/age/season
   // words are too generic ("cream") and are handled by the text/vector score.
   const qColors = colorTags(p.query);
+  // A color word inside a product/line name ("Medicube Red Acne Body Peeling
+  // Shot") is not a color filter. Only treat an inferred color as a hard
+  // filter when the customer is shopping a color-variable category.
+  const colorShopping = /\bcolou?r\b|\b(?:lipsticks?|lip gloss(?:es)?|lip liners?|lip tints?|lip oils?|lip balms?|liquid lips?|blush(?:es)?|eyeshadow|eye shadow|eyeliners?|mascara|foundations?|concealers?|primers?|highlighters?|bronzers?|contours?|nail polish|nail paint|kajal|kohl|লিপস্টিক|লিপ গ্লস|ব্লাশ|আইশ্যাডো)\b/i.test(p.query);
   for (const h of hits) {
     if (h.kind === 'freeFrom' || h.kind === 'negation' || h.kind === 'color') continue;
     if (h.canonical === 'redness' && qColors.includes('red')) continue; // "red lipstick" is not redness
@@ -591,7 +596,7 @@ export function resolveOntology(p) {
   // ingredient_tokens overlap boost finds the exact product.
   for (const m of p.query.match(/\bCI\s*\d{3,6}\b/gi) || []) terms.add(normalize(m));
   if (p.color) { terms.add(p.color); }
-  for (const c of qColors) { terms.add(c); if (!p.color) p.color = c; }
+  for (const c of qColors) { terms.add(c); if (!p.color && (p.explicitColor || colorShopping)) p.color = c; }
   // free-from / negation phrases: boost tagged products and exclude the
   // ingredient the customer asked to avoid. Never a synthetic facet key
   // (admin fields are dynamic; "fragrance_free" may not exist).

@@ -113,6 +113,10 @@ function resolveOntology(p) {
   var terms = [];
   var seen = {};
   var qColors = colorTags(p.query);
+  // A color word inside a product/line name ("Medicube Red Acne Body Peeling
+  // Shot") is not a color filter. Only treat an inferred color as a hard
+  // filter when the customer is shopping a color-variable category.
+  var colorShopping = /\bcolou?r\b|\b(?:lipsticks?|lip gloss(?:es)?|lip liners?|lip tints?|lip oils?|lip balms?|liquid lips?|blush(?:es)?|eyeshadow|eye shadow|eyeliners?|mascara|foundations?|concealers?|primers?|highlighters?|bronzers?|contours?|nail polish|nail paint|kajal|kohl|লিপস্টিক|লিপ গ্লস|ব্লাশ|আইশ্যাডো)\b/i.test(p.query);
   function add(t) { var n = normalize(t); if (n && !seen[n]) { seen[n] = 1; terms.push(n); } }
   for (var i = 0; i < hits.length; i++) {
     var h = hits[i];
@@ -133,7 +137,7 @@ function resolveOntology(p) {
   var inci = p.query.match(/\bCI\s*\d{3,6}\b/gi) || [];
   for (var ci = 0; ci < inci.length; ci++) add(normalize(inci[ci]));
   if (p.color) add(p.color);
-  for (var c = 0; c < qColors.length; c++) { add(qColors[c]); if (!p.color) p.color = qColors[c]; }
+  for (var c = 0; c < qColors.length; c++) { add(qColors[c]); if (!p.color && (p.explicitColor || colorShopping)) p.color = qColors[c]; }
   for (var k = 0; k < hits.length; k++) {
     var fh = hits[k];
     if (fh.kind !== 'freeFrom') continue;
@@ -150,10 +154,12 @@ function resolveOntology(p) {
   if (!p.size) p.size = parseSizeToken(p.query);
   p.mustNot = p.mustNot.map(function (x) { return String(x).trim(); }).filter(function (x, idx, arr) { return x && arr.indexOf(x) === idx; });
   p.softTerms = terms;
+  var productNameLike = /(?:^|\s)(?:[A-Z0-9][\w&'’.-]*)(?:\s+[A-Z0-9][\w&'’.-]*){2,}/.test(p.query);
   var mode = 'generic';
   if (p.action === 'similar') mode = 'similar';
   else if (hits.some(function (h) { return h.kind === 'ingredient'; })) mode = 'ingredient';
   else if (/\b(best|top|new|cheap|popular|discount|deal|offer)\b/i.test(p.query)) mode = 'ranking';
+  else if (productNameLike) mode = 'identity';
   else if (p.category) mode = 'category';
   p.mode = mode;
   var expanded = [p.query].concat(terms);
@@ -265,6 +271,7 @@ function parseRequest(raw) {
     category: obj.category ? String(obj.category).trim() : null,
     brand: obj.brand ? String(obj.brand).trim() : null,
     color: obj.color ? String(obj.color).trim().toLowerCase() : null,
+    explicitColor: !!obj.color,
     size: obj.size ? parseSizeToken(obj.size) : parseSizeToken(query),
     minPrice: isFinite(minPrice) ? minPrice : null,
     maxPrice: isFinite(maxPrice) ? maxPrice : null,
