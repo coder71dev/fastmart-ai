@@ -47,6 +47,13 @@ test('money: under + Bangla digits', () => {
   assert.deepEqual(parseMoney('1000-2000'), { min: 1000, max: 2000 });
   assert.equal(parseMoney('1.5k').max, 1500);
 });
+test('money: range forms with currency / between and above', () => {
+  assert.deepEqual(parseMoney('between 1000 and 2000'), { min: 1000, max: 2000 });
+  assert.deepEqual(parseMoney('৳1000-৳2000'), { min: 1000, max: 2000 });
+  assert.deepEqual(parseMoney('1000 theke 2000'), { min: 1000, max: 2000 });
+  assert.equal(parseMoney('above 2000').min, 2000);
+  assert.equal(parseMoney('৳1500-৳2000').max, 2000);
+});
 test('size: ml vs gm vs oz, never merged', () => {
   assert.deepEqual(parseSizeToken('50ml'), { value: 50, unit: 'ml' });
   assert.deepEqual(parseSizeToken('80 gm'), { value: 80, unit: 'g' });

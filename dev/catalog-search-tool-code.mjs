@@ -33,7 +33,7 @@ function parseMoney(text) {
   var raw = String(text == null ? '' : text).replace(/[০-৯]/g, function (d) { return ({'০':'0','১':'1','২':'2','৩':'3','৪':'4','৫':'5','৬':'6','৭':'7','৮':'8','৯':'9'})[d] || d; });
   var norm = raw.replace(/(\d),(\d)/g, '$1$2').replace(/(\d),(\d)/g, '$1$2');
   var min = null, max = null;
-  var range = norm.match(/(\d+(?:\.\d+)?)\s*(?:k|হাজার|thousand)?\s*(?:-|–|to|theke)\s*(\d+(?:\.\d+)?)\s*(k|হাজার|thousand)?/i);
+  var range = norm.match(/(?:between\s+)?(?:৳|bdt|taka|tk)?\s*(\d+(?:\.\d+)?)\s*(?:k|হাজার|thousand)?\s*(?:-|–|to|theke|and)\s*(?:৳|bdt|taka|tk)?\s*(\d+(?:\.\d+)?)\s*(k|হাজার|thousand)?/i);
   if (range) { var a = toNumber(range[1], range[3]); var b = toNumber(range[2], range[3]); if (a && b) { min = Math.min(a,b); max = Math.max(a,b); } }
   if (max == null) { var after = norm.match(/(\d+(?:\.\d+)?)\s*(k|হাজার|thousand)?\s*(?:taka|টাকা|৳)?(?:র)?\s*(?:er\s+)?(?:niche|নিচে|kom|কম)/i); if (after) max = toNumber(after[1], after[2]); }
   if (max == null) { var u = norm.match(/(?:under|below|less than|niche|নিচে|কম|within)\s*(?:৳|bdt|taka|tk)?\s*(\d+(?:\.\d+)?)\s*(k|হাজার|thousand)?/i); if (u) max = toNumber(u[1], u[2]); }

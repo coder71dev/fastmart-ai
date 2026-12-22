@@ -327,7 +327,7 @@ export function parseMoney(text) {
   let min = null;
   let max = null;
 
-  const range = norm.match(/(\d+(?:\.\d+)?)\s*(?:k|হাজার|thousand)?\s*(?:-|–|to|theke)\s*(\d+(?:\.\d+)?)\s*(k|হাজার|thousand)?/i);
+  const range = norm.match(/(?:between\s+)?(?:৳|bdt|taka|tk)?\s*(\d+(?:\.\d+)?)\s*(?:k|হাজার|thousand)?\s*(?:-|–|to|theke|and)\s*(?:৳|bdt|taka|tk)?\s*(\d+(?:\.\d+)?)\s*(k|হাজার|thousand)?/i);
   if (range) {
     const a = toNumber(range[1], range[3]);
     const b = toNumber(range[2], range[3]);
