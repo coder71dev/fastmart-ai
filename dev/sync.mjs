@@ -72,6 +72,7 @@ const TOOL_WORKFLOWS = [
   { file: 'productDetailTool.json', name: 'tool-product-detail', env: 'DETAIL_TOOL_ID' },
   { file: 'offersTool.json', name: 'tool-current-offers', env: 'OFFERS_TOOL_ID' },
   { file: 'readCartTool.json', name: 'tool-read-cart', env: 'READ_CART_TOOL_ID' },
+  { file: 'deliveryTool.json', name: 'tool-delivery-charge', env: 'DELIVERY_TOOL_ID' },
 ];
 const SPECIALISTS = [
   { file: 'productDiscovery.json', name: 'specialist-product-discovery', env: 'PRODUCT_DISCOVERY_ID' },
@@ -217,6 +218,7 @@ function verify(ids) {
     [ids.DETAIL_TOOL_ID, 'tool-product-detail'],
     [ids.OFFERS_TOOL_ID, 'tool-current-offers'],
     [ids.READ_CART_TOOL_ID, 'tool-read-cart'],
+    [ids.DELIVERY_TOOL_ID, 'tool-delivery-charge'],
     [ids.PRODUCT_DISCOVERY_ID, 'specialist-product-discovery'],
     [ids.SUPPORT_SPECIALIST_ID, 'specialist-support'],
     [ids.CART_SPECIALIST_ID, 'specialist-cart'],
@@ -415,14 +417,18 @@ async function main() {
     ids.DETAIL_TOOL_ID = existing.get('tool-product-detail');
     ids.OFFERS_TOOL_ID = existing.get('tool-current-offers');
     ids.READ_CART_TOOL_ID = existing.get('tool-read-cart');
+    ids.DELIVERY_TOOL_ID = existing.get('tool-delivery-charge');
     if (!ids.SEARCH_TOOL_ID || !ids.DETAIL_TOOL_ID || !ids.OFFERS_TOOL_ID || !ids.READ_CART_TOOL_ID) {
       throw new Error('--check: tool sub-workflows not on this instance — run sync.mjs without --check first');
+    }
+    if (!ids.DELIVERY_TOOL_ID) {
+      throw new Error('--check: tool-delivery-charge not on this instance — run sync.mjs without --check first');
     }
     if (!ids.CATALOG_SEARCH_TOOL_ID) {
       throw new Error('--check: tool-search-catalog not on this instance — run sync.mjs without --check first');
     }
     run('build-catalog-index.mjs', ids);
-    console.log(`      catalogSearchTool=${ids.CATALOG_SEARCH_TOOL_ID}  searchTool=${ids.SEARCH_TOOL_ID}  detailTool=${ids.DETAIL_TOOL_ID}  offersTool=${ids.OFFERS_TOOL_ID}  readCartTool=${ids.READ_CART_TOOL_ID}`);
+    console.log(`      catalogSearchTool=${ids.CATALOG_SEARCH_TOOL_ID}  searchTool=${ids.SEARCH_TOOL_ID}  detailTool=${ids.DETAIL_TOOL_ID}  offersTool=${ids.OFFERS_TOOL_ID}  readCartTool=${ids.READ_CART_TOOL_ID}  deliveryTool=${ids.DELIVERY_TOOL_ID}`);
     console.log('\n[2/3] specialists');
     run('build-workflows.mjs', ids);
 
@@ -457,7 +463,8 @@ async function main() {
     ids.DETAIL_TOOL_ID = afterTools.get('tool-product-detail');
     ids.OFFERS_TOOL_ID = afterTools.get('tool-current-offers');
     ids.READ_CART_TOOL_ID = afterTools.get('tool-read-cart');
-    console.log(`      catalogSearchTool=${ids.CATALOG_SEARCH_TOOL_ID}  searchTool=${ids.SEARCH_TOOL_ID}  detailTool=${ids.DETAIL_TOOL_ID}  offersTool=${ids.OFFERS_TOOL_ID}  readCartTool=${ids.READ_CART_TOOL_ID}`);
+    ids.DELIVERY_TOOL_ID = afterTools.get('tool-delivery-charge');
+    console.log(`      catalogSearchTool=${ids.CATALOG_SEARCH_TOOL_ID}  searchTool=${ids.SEARCH_TOOL_ID}  detailTool=${ids.DETAIL_TOOL_ID}  offersTool=${ids.OFFERS_TOOL_ID}  readCartTool=${ids.READ_CART_TOOL_ID}  deliveryTool=${ids.DELIVERY_TOOL_ID}`);
     console.log('\n[2/3] specialists');
     run('build-workflows.mjs', ids);
     for (const s of SPECIALISTS) deploy(s.file);

@@ -34,6 +34,9 @@ const READ_CART_TOOL_ID = process.env.READ_CART_TOOL_ID || 'REPLACE_WITH_READ_CA
 // Semantic catalog tool (tool-search-catalog). Deploy dev/out/catalogSearchTool.json
 // first, then rebuild with CATALOG_SEARCH_TOOL_ID=<id>.
 const CATALOG_SEARCH_TOOL_ID = process.env.CATALOG_SEARCH_TOOL_ID || 'REPLACE_WITH_CATALOG_SEARCH_TOOL_ID';
+// Area-based delivery charge lookup (support specialist). Deploy
+// dev/out/deliveryTool.json first, then rebuild with DELIVERY_TOOL_ID=<id>.
+const DELIVERY_TOOL_ID = process.env.DELIVERY_TOOL_ID || 'REPLACE_WITH_DELIVERY_TOOL_ID';
 
 // Credentials for the catalog tool: embeddings + the n8n Postgres (pgvector).
 let credConfig = {};
@@ -1282,6 +1285,170 @@ text = text.replace(/\\\\n{2,}/g, '\\\\n').trim();
 return [{ json: { text, product_ids } }];`,
 });
 
+// Area-based delivery charge lookup. The store ships by area_wise_shipping:
+// /api/v3/cities returns 68 cities and /api/v3/areas-by-city/{id} returns that
+// city's areas with the real `cost` (Dhaka City = 60, every other city = 100
+// live 2026-12-22). The support specialist calls this with the customer's own
+// area words before quoting any delivery charge, so "Naogaon delivery" gets
+// 100 (never the 60 inside-Dhaka rate from store-settings) and an uncertain
+// "not sure if inside Dhaka" gets both rates explained indirectly.
+const DELIVERY_CODE = `
+const j = $input.first().json ?? {};
+let raw = '';
+const pick = (typeof j === 'object' && j !== null) ? (j.query ?? j.input ?? j.message ?? j.request ?? j.text ?? j.area ?? j.city ?? '') : j;
+if (typeof pick === 'string') raw = pick;
+else if (pick && typeof pick === 'object') raw = JSON.stringify(pick);
+else raw = String(pick ?? '');
+if (!raw && typeof j === 'string') raw = j;
+raw = raw.trim();
+const base = ($env.STORE_BASE_URL || 'http://fastmart-pro.test').replace(/\\/+$/, '');
+
+function httpJson(url) {
+  return new Promise(function (resolve) {
+    var u;
+    try { u = new (require('url').URL)(url); } catch (e) { return resolve(null); }
+    var mod = require(u.protocol === 'https:' ? 'https' : 'http');
+    var req = mod.request({ hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname + u.search, method: 'GET' }, function (res) {
+      var data = '';
+      res.on('data', function (c) { data += c; if (data.length > 4000000) { req.destroy(); resolve(null); } });
+      res.on('end', function () { try { resolve(data ? JSON.parse(data) : null); } catch (e) { resolve(null); } });
+      res.on('error', function () { resolve(null); });
+    });
+    req.on('error', function () { resolve(null); });
+    req.setTimeout(15000, function () { req.destroy(); resolve(null); });
+    req.end();
+  });
+}
+function norm(s) {
+  return String(s == null ? '' : s)
+    .toLowerCase()
+    .replace(/[^a-z0-9\\u0980-\\u09FF]+/g, ' ')
+    .replace(/\\s+/g, ' ')
+    .trim();
+}
+function coreName(s) {
+  return norm(String(s == null ? '' : s).replace(/\\s*\\([^)]*\\)\\s*/g, ' '))
+    .replace(/\\b(area|district|city)\\b/g, ' ')
+    .replace(/\\s+/g, ' ')
+    .trim();
+}
+function fmt(n) { return '৳' + Math.round(Number(n) || 0).toLocaleString('en-US'); }
+function matchesPlace(q, name) {
+  const core = coreName(name);
+  const full = norm(name);
+  if (!core) return 0;
+  if (q.indexOf(full) !== -1) return 1000 + full.length;
+  if (q === core || q.indexOf(' ' + core + ' ') !== -1 || q.indexOf(core + ' ') === 0 || q.slice(-(core.length + 1)) === ' ' + core) return core.length;
+  return 0;
+}
+
+const citiesJson = await httpJson(base + '/api/v3/cities');
+const cities = citiesJson && Array.isArray(citiesJson.data) ? citiesJson.data : (Array.isArray(citiesJson) ? citiesJson : []);
+if (!cities.length) {
+  return [{ json: { text: 'DELIVERY UNAVAILABLE - the store did not return its city/area list just now. Do NOT guess a delivery charge; tell the customer the delivery charge lookup is temporarily unavailable and give the shipping page https://perfectobd.com/pages/shipping-delivery.' } }];
+}
+async function areasFor(cityId) {
+  const aj = await httpJson(base + '/api/v3/areas-by-city/' + encodeURIComponent(cityId));
+  return aj && Array.isArray(aj.data) ? aj.data : [];
+}
+function costsOf(areas) {
+  return [...new Set(areas.map(function (a) { return Number(a && a.cost); }).filter(function (n) { return Number.isFinite(n) && n > 0; }))];
+}
+const insideCity = cities.find(function (c) { return Number(c.id) === 708 || /^dhaka city$/i.test(norm(c.name)); }) || null;
+const outsideCity = cities.find(function (c) { return !insideCity || Number(c.id) !== Number(insideCity.id); }) || null;
+let insideRate = 60;
+let outsideRate = 100;
+if (insideCity) { const cs = costsOf(await areasFor(insideCity.id)); if (cs.length) insideRate = Math.min.apply(null, cs); }
+if (outsideCity) { const cs = costsOf(await areasFor(outsideCity.id)); if (cs.length) outsideRate = Math.max.apply(null, cs); }
+
+function bothText(prefix, ask) {
+  return prefix +
+    '\\nInside Dhaka City: ' + fmt(insideRate) + ' per order (1-2 business days).' +
+    '\\nOutside Dhaka City: ' + fmt(outsideRate) + ' per order (2-4 business days).' +
+    '\\nAnswer indirectly if the customer is unsure: "if your area is inside Dhaka City, delivery charge is ' + fmt(insideRate) + '; otherwise it is ' + fmt(outsideRate) + '."' +
+    (ask ? ' Ask which area/city they are in if they want the exact charge.' : '') +
+    '\\nInclude https://perfectobd.com/pages/shipping-delivery. Free shipping over the current promotion threshold may apply — use shipping-offer if asked.';
+}
+
+const q = norm(raw);
+if (!q) {
+  return [{ json: { text: bothText('DELIVERY CHARGE (no area given):', true) } }];
+}
+const uncertain = /\\b(not sure|unsure|don't know|dont know|do not know|maybe|might be|confused|no idea|which one)\\b|jani na|ki na|konota|নিশ্চিত না|জানি না|মনে নেই|হতে পারে/i.test(raw);
+if (uncertain) {
+  return [{ json: { text: bothText('DELIVERY CHARGE (customer is unsure of the area):', true) } }];
+}
+const explicitOutside = /outside|dhakar?\\s*bair|dhaka\\s*er?\\s*bair|\\bbaire\\b|বাইরে/i.test(raw);
+if (explicitOutside) {
+  return [{ json: { text: 'DELIVERY CHARGE: OUTSIDE Dhaka City — ' + fmt(outsideRate) + ' per order (2-4 business days). Quote this exact charge and include https://perfectobd.com/pages/shipping-delivery.' } }];
+}
+
+const matched = [];
+for (let i = 0; i < cities.length; i++) {
+  const c = cities[i];
+  const score = matchesPlace(q, c.name);
+  if (score > 0) matched.push({ city: c, score: score, core: coreName(c.name) });
+}
+matched.sort(function (a, b) {
+  if (b.score !== a.score) return b.score - a.score;
+  return (a.core === 'dhaka' ? 1 : 0) - (b.core === 'dhaka' ? 1 : 0);
+});
+if (matched.length) {
+  const hit = matched[0];
+  const city = hit.city;
+  const cs = costsOf(await areasFor(city.id));
+  const isInside = Number(city.id) === 708 || hit.core === 'dhaka';
+  const cost = cs.length ? (isInside ? Math.min.apply(null, cs) : Math.max.apply(null, cs)) : (isInside ? insideRate : outsideRate);
+  const text = 'DELIVERY CHARGE: "' + String(city.name) + '" is ' + (isInside ? 'INSIDE Dhaka City' : 'OUTSIDE Dhaka City') + ' — ' +
+    fmt(cost) + ' per order (' + (isInside ? '1-2' : '2-4') + ' business days). Quote this exact charge for this place (do NOT quote the other rate) and include https://perfectobd.com/pages/shipping-delivery.' +
+    (isInside ? '' : ' Savar, Narayanganj, Tongi and Gazipur are treated as outside Dhaka City.');
+  return [{ json: { text: text } }];
+}
+
+// No city matched: check Dhaka City area names (Dhanmondi, Mirpur, Uttara, ...).
+const dhakaAreas = insideCity ? await areasFor(insideCity.id) : [];
+let areaHit = null;
+for (let i = 0; i < dhakaAreas.length; i++) {
+  const a = dhakaAreas[i];
+  const score = matchesPlace(q, a && a.name);
+  if (score > 0 && (!areaHit || score > areaHit.score)) areaHit = { area: a, score: score };
+}
+if (areaHit) {
+  const cost = Number(areaHit.area.cost) || insideRate;
+  return [{ json: { text: 'DELIVERY CHARGE: "' + String(areaHit.area.name) + '" is an area of Dhaka City (INSIDE Dhaka) — ' + fmt(cost) + ' per order (1-2 business days). Quote this exact charge and include https://perfectobd.com/pages/shipping-delivery.' } }];
+}
+const explicitInside = /inside\\s+(?:dhaka|city)|within\\s+dah?ka|dhaka\\s*city|ভিতরে|ঢাকায়|ঢাকা\\s*সিটি/i.test(raw);
+if (explicitInside) {
+  return [{ json: { text: 'DELIVERY CHARGE: INSIDE Dhaka City — ' + fmt(insideRate) + ' per order (1-2 business days). Quote this exact charge and include https://perfectobd.com/pages/shipping-delivery.' } }];
+}
+return [{ json: { text: bothText('DELIVERY CHARGE: could not match "' + raw.slice(0, 80) + '" to a city/area.', true) } }];
+`;
+
+function deliveryToolWorkflow() {
+  const nodes = [];
+  const connections = {};
+  nodes.push(
+    node({
+      parameters: { events: 'worklfow_call', inputSource: 'passthrough' },
+      name: 'Sub Trigger',
+      type: 'n8n-nodes-base.executeWorkflowTrigger',
+      typeVersion: 1.2,
+      position: pos(0, 0),
+    }),
+  );
+  nodes.push(
+    node({
+      parameters: { mode: 'runOnceForAllItems', language: 'javaScript', jsCode: DELIVERY_CODE },
+      name: 'Delivery Charge',
+      type: 'n8n-nodes-base.code',
+      typeVersion: 2,
+      position: pos(240, 0),
+    }),
+  );
+  connections['Sub Trigger'] = { main: [[{ node: 'Delivery Charge', type: 'main', index: 0 }]] };
+  return { name: 'tool-delivery-charge', nodes, connections, settings: { executionOrder: 'v1' } };
+}
+
 // Live store-settings lookup (business-settings API, public, no auth) - see
 // AGENTS.md / the 2026-10-22 API audit: the delivery/shipping figures in
 // SUPPORT_POLICIES above are hand-typed and go stale the moment an admin
@@ -1311,9 +1478,9 @@ const storeSettingsTool = {
   params: httpTool({
     name: 'store-settings',
     description:
-      "Get the store's REAL current delivery/shipping cost, shipping type, and official contact details (phone/email/address). Always call this instead of guessing or repeating a number from memory when the customer asks specifically how much delivery/shipping costs OR asks for our phone/email/address. It does NOT cover the free-shipping-over-amount promotion - that is a separate, time-limited offer, see shipping-offer below.",
+      "Get the store's official contact details (phone/email/address) and shipping type. Call this when the customer asks for phone/email/address. Do NOT use it for delivery charge by area — always use delivery_charge for delivery/shipping charges.",
     method: 'GET',
-    url: `=${P.STORE}/api/v3/business-settings?q=shipping_cost_admin,flat_rate_shipping_cost,shipping_type,contact_phone,contact_email,contact_address`,
+    url: `=${P.STORE}/api/v3/business-settings?q=flat_rate_shipping_cost,shipping_type,contact_phone,contact_email,contact_address`,
     // Verified live 2026-10-22: raw reply is {data:[{type,value,image_url,
     // redirect_url,popup_product_name,popup_category_name,popup_flash_deal_name,
     // popup_brand_name}, ...]} - 6 junk fields per row the model never reads,
@@ -1349,7 +1516,21 @@ const shippingOfferTool = {
   }),
 };
 
-const supportSpecialist = specialistWorkflow('specialist-support', P.SUPPORT_SPECIALIST, { retry: true, tools: [storeSettingsTool, shippingOfferTool] });
+const deliveryChargeTool = {
+  // Underscored: toolWorkflow names allow letters, numbers and underscores only.
+  name: 'delivery_charge',
+  type: '@n8n/n8n-nodes-langchain.toolWorkflow',
+  typeVersion: 2.1,
+  params: {
+    name: 'delivery_charge',
+    description: P.TOOL.deliveryCharge,
+    source: 'database',
+    workflowId: { value: DELIVERY_TOOL_ID },
+    workflowInputs: { mappingMode: 'defineBelow', value: null },
+  },
+};
+
+const supportSpecialist = specialistWorkflow('specialist-support', P.SUPPORT_SPECIALIST, { retry: true, tools: [storeSettingsTool, shippingOfferTool, deliveryChargeTool] });
 
 const cartSpecialist = specialistWorkflow('specialist-cart', P.CART_SPECIALIST, {
   // returnSteps: needed so Format Out below can check whether remove-line
@@ -1622,11 +1803,13 @@ fs.writeFileSync(`${OUT}/productDetailTool.json`, JSON.stringify(productDetailTo
 fs.writeFileSync(`${OUT}/offersTool.json`, JSON.stringify(offersToolWorkflow(), null, 2));
 fs.writeFileSync(`${OUT}/readCartTool.json`, JSON.stringify(readCartToolWorkflow(), null, 2));
 fs.writeFileSync(`${OUT}/catalogSearchTool.json`, JSON.stringify(catalogSearchToolWorkflow(), null, 2));
+fs.writeFileSync(`${OUT}/deliveryTool.json`, JSON.stringify(deliveryToolWorkflow(), null, 2));
 
-console.log('built specialists:', Object.keys(specMap).join(', '), '+ searchTool + productDetailTool + offersTool + readCartTool + catalogSearchTool');
+console.log('built specialists:', Object.keys(specMap).join(', '), '+ searchTool + productDetailTool + offersTool + readCartTool + catalogSearchTool + deliveryTool');
 console.log('search tool workflow id:', SEARCH_TOOL_ID);
 console.log('product-detail tool workflow id:', DETAIL_TOOL_ID);
 console.log('read-cart tool workflow id:', READ_CART_TOOL_ID);
 console.log('catalog-search tool workflow id:', CATALOG_SEARCH_TOOL_ID);
+console.log('delivery tool workflow id:', DELIVERY_TOOL_ID);
 console.log('model:', MODEL_NODE.provider, '->', MODEL_NODE.model);
 console.log('out dir:', OUT);

@@ -60,6 +60,7 @@ Authorization: Bearer {WEBHOOK_JWT_TOKEN}
 - `reply` may be empty when `blocks` is non-empty (a blocks-only turn, e.g. cart table).
 - `blocks` types are the widget's existing `OutputBlock` union:
   `product-grid` | `product-carousel` | `comparison` | `category-carousel` | `rich-text` | `info-cards` | `chips` | `cart-table` | `checkout` | `order-status` | `variant-picker` | `approval` | `profile-questions` | `routine`.
+  Note (2026-12-22): product recommendations are always emitted as `product-grid` (vertical grid); `product-carousel` is retired and no longer emitted.
 
 ### `routine` (a full skincare routine/regimen, split by time of day)
 

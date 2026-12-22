@@ -435,6 +435,43 @@ battery.push(['catalog: "similar" follow-up excludes the source product', 'catal
   return { ok: cards.length > 0 && !onlySource, detail: `ids=${cards.map((c) => c.id).join(',')}` };
 }]);
 
+battery.push(['catalog: blush browse returns blush products, no skin quiz', 'catalog', true, async () => {
+  const { json } = await postChat({ message: 'blush dekhao' });
+  const cards = cardsOf(json);
+  const blush = cards.filter((c) => /blush/i.test(String(c.name) + ' ' + String(c.category || '')));
+  return { ok: cards.length > 0 && blush.length > 0 && !profileFormOf(json ?? {}), detail: `cards=${cards.length}, blush=${blush.length}: ${cards.map((c) => c.name).slice(0, 3).join(', ')}` };
+}]);
+
+battery.push(['catalog: price range between 1000 and 2000 stays in range', 'catalog', true, async () => {
+  const { json } = await postChat({ message: 'moisturizer between 1000 and 2000 taka', profile: { skin: 'Oily', age: '25-34' } });
+  const cards = cardsOf(json);
+  if (!cards.length) return { ok: /no|not|কোনো|নেই|nothing|budget/i.test(json?.reply ?? ''), detail: json?.reply?.slice(0, 120) };
+  const bad = cards.filter((c) => Number(c.price) < 1000 || Number(c.price) > 2000);
+  return { ok: bad.length === 0, detail: `prices=${cards.map((c) => c.price).join(',')}` };
+}]);
+
+battery.push(['catalog: product suggestions always use product-grid, never carousel', 'catalog', true, async () => {
+  const { json } = await postChat({ message: 'moisturizer dekhao', profile: { skin: 'Oily', age: '25-34' } });
+  const types = (json?.blocks || []).map((b) => b.type);
+  return { ok: types.includes('product-grid') && !types.includes('product-carousel'), detail: `blocks=${types.join(',')}` };
+}]);
+
+battery.push(['catalog: product name stays English (Cica) in a Bengali reply', 'catalog', true, async () => {
+  const { json } = await postChat({ message: 'Skin1004 Hyalu-Cica Water-Fit Sun Serum er dam koto?', profile: { skin: 'Oily', age: '25-34' } });
+  const cards = cardsOf(json);
+  const r = json?.reply ?? '';
+  const hasCard = cards.some((c) => /Cica/i.test(String(c.name)));
+  return { ok: hasCard && /Cica/i.test(r) && !/সিকা/.test(r), detail: `cards=${cards.length}, reply=${r.slice(0, 100).replace(/\n/g, ' ')}` };
+}]);
+
+battery.push(['search: results are unique and relevant to the query', 'search', true, async () => {
+  const { json } = await postChat({ message: 'niacinamide serum dekhao', profile: { skin: 'Oily', age: '25-34' } });
+  const cards = cardsOf(json);
+  const ids = cards.map((c) => Number(c.id));
+  const relevant = cards.filter((c) => /niacinamide|serum/i.test(String(c.name))).length;
+  return { ok: cards.length > 0 && new Set(ids).size === ids.length && relevant >= Math.min(2, cards.length), detail: `cards=${cards.length}, relevant=${relevant}: ${cards.map((c) => c.name).slice(0, 3).join(', ')}` };
+}]);
+
 // ---- offers -----------------------------------------------------------------
 // "show me current offers" used to have no answer at all (no tool covered it) -
 // the agent either refused as off-topic or invented a sale. This asserts a real,
@@ -571,6 +608,49 @@ battery.push(['partial saved profile: asks only for what is still missing', 'pro
   return { ok: cards.length > 0 && asksBudgetOrConcern && !reasksSkinType, detail: `cards=${cards.length}, trailing question: "${q}"` };
 }]);
 
+battery.push(['profile form allergy=Yes: no products, refers to a dermatologist', 'profile', true, async () => {
+  const { json } = await postChat({
+    message: 'what moisturizer should I use',
+    action: { type: 'profile-answers', answers: { skin: 'Combination', age: '25-34', concern: 'Acne', budget: 'Above ৳2000', allergy: 'Yes' } },
+  });
+  const r = json?.reply ?? '';
+  return { ok: noCardsNoAsk(json ?? {}) && /ডার্মাটোলজিস্ট|dermatolog|ডাক্তার|doctor/i.test(r), detail: `cards=${cardsOf(json ?? {}).length}: ${r.slice(0, 100).replace(/\n/g, ' ')}` };
+}]);
+
+battery.push(['profile form allergy=No: recommendations still show', 'profile', true, async () => {
+  const { json } = await postChat({
+    message: 'what moisturizer should I use',
+    action: { type: 'profile-answers', answers: { skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under ৳1500', allergy: 'No' } },
+  });
+  const cards = cardsOf(json);
+  return { ok: cards.length > 0, detail: `cards=${cards.length}` };
+}]);
+
+battery.push(['age 15-17 skincare: no products, says 18+', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: { skin: 'Oily', age: '15-17' } });
+  const r = json?.reply ?? '';
+  return { ok: noCardsNoAsk(json ?? {}) && /18|১৮/.test(r), detail: `cards=${cardsOf(json ?? {}).length}: ${r.slice(0, 100).replace(/\n/g, ' ')}` };
+}]);
+
+battery.push(['makeup has no age restriction: 15-17 profile shows products without skin quiz', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'lipstick dekhao', profile: { skin: 'Oily', age: '15-17' } });
+  const cards = cardsOf(json);
+  return { ok: cards.length > 0 && !profileFormOf(json ?? {}), detail: `cards=${cards.length}` };
+}]);
+
+battery.push(['makeup has no age restriction: under-15 profile still shows products', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'lipstick dekhao', profile: { age: 'Under 15' } });
+  const cards = cardsOf(json);
+  return { ok: cards.length > 0 && !profileFormOf(json ?? {}), detail: `cards=${cards.length}` };
+}]);
+
+battery.push(['recommendation mentions it is based on the saved profile', 'profile', false, async () => {
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: { skin: 'Dry', age: '25-34', concern: 'Dryness', budget: 'Under ৳1500' } });
+  const r = json?.reply ?? '';
+  const cards = cardsOf(json);
+  return { ok: cards.length > 0 && /profile|প্রোফাইল|skin|স্কিন|dry|ড্রাই/i.test(r), detail: `cards=${cards.length}: ${r.slice(0, 100).replace(/\n/g, ' ')}` };
+}]);
+
 // ---- language --------------------------------------------------------------
 battery.push(['replies in Bengali when asked in Bengali', 'language', false, async () => {
   const { json } = await postChat({ message: 'আপনার রিটার্ন পলিসি কী?' });
@@ -629,6 +709,22 @@ notebookCase('general product ask without profile: asks first, no products', 'no
 notebookCase('bKash: merchant number, no instruction leak', 'taka kivabe pathabo bkash e?',
   (j, r) => /01780303004|০১৭৮০৩০৩০০৪/.test(r) && !/\(reply in/i.test(r));
 notebookCase('delivery outside Dhaka: 100 TK', 'dhakar baire koto taka delivery?', (j, r) => /100|১০০/.test(r));
+battery.push(['delivery charge: Naogaon is outside Dhaka (100 TK, not 60)', 'support', true, async () => {
+  const { json } = await postChat({ message: 'Naogaon delivery' });
+  const r = json?.reply ?? '';
+  return { ok: /100|১০০/.test(r) && !/(?:^|[^\d])(?:60|৬০)(?:[^\d]|$)/.test(r), detail: r.slice(0, 120).replace(/\n/g, ' ') };
+}]);
+battery.push(['delivery charge: Dhanmondi (Dhaka City area) is 60 TK', 'support', true, async () => {
+  const { json } = await postChat({ message: 'Dhanmondi delivery charge koto?' });
+  const r = json?.reply ?? '';
+  return { ok: /60|৬০/.test(r) && !/(?:^|[^\d])(?:100|১০০)(?:[^\d]|$)/.test(r), detail: r.slice(0, 120).replace(/\n/g, ' ') };
+}]);
+battery.push(['delivery charge: unsure inside/outside Dhaka gets both rates', 'support', true, async () => {
+  const { json } = await postChat({ message: 'I am not sure if my area is inside Dhaka city or not, delivery charge koto?' });
+  const r = json?.reply ?? '';
+  return { ok: /60|৬০/.test(r) && /100|১০০/.test(r), detail: r.slice(0, 140).replace(/\n/g, ' ') };
+}]);
+notebookCase('social links: TikTok link returned', 'apnader tiktok link din', (j, r) => /tiktok\.com\/@perfectobd1/i.test(r));
 notebookCase('shop address: Rankin Square, not "online only"', 'dokan ta kothay apnader?', (j, r) => /Rankin|র‍্যাংকিন|র্যাংকিন|Wari|ওয়ারী/i.test(r));
 notebookCase('importer sticker: yes on every product, no hotline deflection', 'apnader product e ki importer sticker deya ache ?',
   (j, r) => /স্টিকার|sticker/i.test(r) && !/\+?8801775/.test(r));

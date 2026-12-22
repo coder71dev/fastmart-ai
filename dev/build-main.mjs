@@ -331,7 +331,7 @@ if (actionLine) parts.push(actionLine);
 // Decided in code (see LANG_DETECT) rather than left to the model's own
 // judgement, which got Banglish wrong live on 2026-10-29.
 if (looksBengali(msgRaw)) {
-  parts.push('CUSTOMER LANGUAGE: Bengali. Write your ENTIRE reply in Bengali script (বাংলা) - not English and not romanized Banglish - even when a specialist answered in English. When you call a specialist, end its task with "(reply in Bengali)". Write the META_SUGGESTIONS chips in Bengali too.');
+  parts.push('CUSTOMER LANGUAGE: Bengali. Write your ENTIRE reply in Bengali script (বাংলা) - not English and not romanized Banglish - even when a specialist answered in English. EXCEPTION: keep product names, brand names, shade/variant names and URLs exactly as the tools returned them (Latin/English), never translate or transliterate them (e.g. Cica, not সিকা). When you call a specialist, end its task with "(reply in Bengali)". Write the META_SUGGESTIONS chips in Bengali too.');
 } else {
   parts.push('CUSTOMER LANGUAGE: English. Write your ENTIRE reply in English, even when a specialist result or product description is in Bengali. Do not paste Bengali text.');
 }
@@ -945,7 +945,26 @@ try {
 // reaction phrase, and the "we do not sell" topics. Do NOT match plain
 // "sensitive"/"breakout" - those are ordinary skin types and must still get
 // product recommendations (catalog eval "breakout-prone + sensitive cream").
+function ageBand(v) {
+  const s = String(v || '').trim().toLowerCase();
+  if (!s) return '';
+  if (/under\\s*15|<\\s*15|below\\s*15/.test(s)) return 'under15';
+  if (/15\\s*(?:-|to)\\s*17/.test(s)) return '15-17';
+  if (/under\\s*18|<\\s*18|below\\s*18/.test(s)) return 'under18';
+  const m = s.match(/\\d{1,2}/);
+  if (m) {
+    const n = Number(m[0]);
+    if (n < 15) return 'under15';
+    if (n < 18) return '15-17';
+    return '18plus';
+  }
+  return '';
+}
 let safetyMatched = false;
+let allergyMatched = false;
+let otherSafetyMatched = false;
+let nonSkincare = false;
+let ageUnder18 = false;
 let notAvailableMatched = false;
 try {
   // Top 5 only: a safety example that is merely a near-miss must not kill a
@@ -970,19 +989,51 @@ try {
   const noAllergy = profAllergyNo || formAllergyNo;
   const msgForReaction = msg.replace(/(?:do you have\\s+)?allerg\\w*\\s*\\??\\s*[:\\-]?\\s*(?:no|na|nai|nei|না|নেই)\\b/gi, ' ');
   const nbmSafe = noAllergy ? nbm.filter((k) => k !== 'allergy-skin') : nbm;
-  safetyMatched = ['allergy-skin', 'pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbmSafe.includes(k))
-    || reaction.test(msgForReaction)
-    || notAvailable.test(msg)
-    || profAllergy;
-  notAvailableMatched = notAvailable.test(msg);
+  const nbAllergy = nbmSafe.includes('allergy-skin');
+  const nbOther = ['pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbmSafe.includes(k));
+  const reactionHit = reaction.test(msgForReaction);
+  allergyMatched = nbAllergy || reactionHit || profAllergy;
+  const notAvailableHit = notAvailable.test(msg);
+  // Age policy: ONLY skincare is age-gated (18+). Makeup, hair, body,
+  // fragrance and all other non-skincare products need no age verification or
+  // age restriction. Non-skincare also skips the skin quiz entirely.
+  const band = ageBand(knownProfile.age);
+  ageUnder18 = band === 'under15' || band === '15-17' || band === 'under18';
+  nonSkincare = /lip|liner|mascara|kajal|kohl|eyeshadow|eye ?shadow|foundation|concealer|blush|highlighter|primer|compact|powder|makeup|make up|nail|perfume|fragrance|body ?spray|deo|shampoo|conditioner|hair|brush|sponge|লিপ|লিপস্টিক|কাজল|মাসকারা|ফাউন্ডেশন|মেকআপ|নেইল|পারফিউম|শ্যাম্পু|চুল/i.test(msg);
+  const ageBlocksSkincare = ageUnder18 && !nonSkincare;
+  otherSafetyMatched = nbOther || notAvailableHit || ageBlocksSkincare;
+  safetyMatched = allergyMatched || otherSafetyMatched;
+  notAvailableMatched = notAvailableHit;
 } catch {}
 if (safetyMatched) profileAsk = [];
+if (nonSkincare) profileAsk = [];
 if (notAvailableMatched) {
   // The model often answers a "we don't sell this" question with the skin
   // quiz instead (eval 2026-12-07 whitening turn). Say the staff fact directly
   // and never offer another product as a replacement.
   replyTxt = 'দুঃখিত, আমরা whitening/ফর্সা, glass skin, milia বা freckles-এর কোনো প্রোডাক্ট বিক্রি করি না।';
 }
+// Deterministic safety replies. The model still gets the golden rules, but the
+// reply text is forced here so a profile-form "allergy=Yes" or age-bucket
+// answer can never come back with product advice when cards are stripped.
+try {
+  const bnMsg = looksBengali(String((($('Prepare Input').first().json || {}).chatInput) || ''));
+  if (ageUnder18 && !nonSkincare) {
+    replyTxt = bnMsg
+      ? 'স্কিনকেয়ার প্রোডাক্টগুলো ১৮+ বয়সের জন্য। আপনি চাইলে মেকআপ বা নন-স্কিনকেয়ার প্রোডাক্ট দেখাতে পারি।'
+      : 'Skincare products are for 18+. I can still show makeup and other non-skincare products if you like.';
+  } else if (allergyMatched && !otherSafetyMatched) {
+    let staffAns = '';
+    try {
+      const ex = (($('Apply Notebook').first().json || {}).notebookExamples || []);
+      const hit = ex.find((x) => String(x && x.entry_key || '') === 'allergy-skin' || /allerg/i.test(String(x && x.entry_key || '')));
+      if (hit && hit.staff_answer) staffAns = String(hit.staff_answer);
+    } catch {}
+    replyTxt = staffAns || (bnMsg
+      ? 'এলার্জি জনিত সমস্যা থাকলে আমরা কোনো স্কিন কেয়ার প্রোডাক্ট সাজেস্ট করি না। অনুগ্রহ করে একজন ডার্মাটোলজিস্টের পরামর্শ নিন।'
+      : 'For allergy-prone skin we do not recommend any skincare product. Please consult a dermatologist.');
+  }
+} catch {}
 // The staff notebook's ask-first example is the highest authority on a general
 // skincare ask, but the model often asks in PROSE and writes
 // META_PROFILE_ASK: [] (prod 2026-11-03 exec 5532) - then recommends on the
@@ -1198,17 +1249,10 @@ if (doGrid && !wantsComparison && !wantsRoutine && ids.length) {
       if (card && card.in_stock) cards.push(card);
     }
     if (cards.length) {
-      // product-grid vs product-carousel is a true 50/50 coin flip, decided HERE in
-      // code - not by asking the model to "randomly" pick one in its text. An LLM
-      // asked to pick randomly is not actually random (it lands on whatever's most
-      // likely in its training), which is exactly why this always came out as
-      // product-grid before: nothing upstream ever varied it. This is the one place
-      // the rendered block's real type is set, regardless of which specialist or
-      // tool (product_discovery, get_current_offers, ...) triggered the grid, so
-      // flipping it here covers all of them uniformly. The routine block below is
-      // its own type, never product-grid/carousel - see !wantsRoutine above.
-      const layout = Math.random() < 0.5 ? 'product-grid' : 'product-carousel';
-      blocks.push({ type: layout, products: cards });
+      // Client requirement (2026-12-22): product suggestions must always render
+      // as an up-to-down grid, never a carousel. Every product block uses
+      // product-grid uniformly (the routine block below stays its own type).
+      blocks.push({ type: 'product-grid', products: cards });
       const gridTotal = cards.reduce((s, c) => s + c.price, 0);
       replyTxt = guardTotal(replyTxt, gridTotal);
       if (cards.length >= 2) replyTxt = stripRedundantProductLines(replyTxt);
@@ -1498,7 +1542,7 @@ try {
   // META_PROFILE_ASK says skin type or age is missing, hold the products back.
   // Skincare only: makeup/hair/body/fragrance never needed skin type first
   // (live 2026-11-01 "lipstick dekhan" got the questions instead of lipsticks).
-  const nonSkincare = /lip|liner|mascara|kajal|kohl|eyeshadow|eye ?shadow|foundation|concealer|blush|highlighter|primer|compact|powder|makeup|make up|nail|perfume|fragrance|body ?spray|deo|shampoo|conditioner|hair|brush|sponge|লিপ|লিপস্টিক|কাজল|মাসকারা|ফাউন্ডেশন|মেকআপ|নেইল|পারফিউম|শ্যাম্পু|চুল/i.test(cmG);
+  // nonSkincare is computed with the safety checks above (same chatInput).
   // Safety examples (allergy, pregnancy, cystic/thin skin) never show products,
   // even if the model ignored the golden rule and produced cards.
   if (safetyMatched) {
@@ -1658,6 +1702,61 @@ try {
 // the top). The model wrote the call as text, so the specialist never ran;
 // build a real answer here instead of showing the customer a canned apology.
 // Covers order problems/tracking, product search, offers, cart and support.
+// Deterministic delivery-charge lookup for the support fallback path (used when
+// the model leaks a tool call / support did not run). Mirrors the delivery_charge
+// tool: Dhaka City areas = 60, every other city = 100, live from the store API.
+async function lookupDeliveryCharge(query) {
+  try {
+    const raw = String(query || '').trim();
+    if (!raw) return null;
+    const q = raw.toLowerCase().replace(/[^a-z0-9\\u0980-\\u09FF]+/g, ' ').replace(/\\s+/g, ' ').trim();
+    const core = (s) => String(s || '').toLowerCase().replace(/\\s*\\([^)]*\\)\\s*/g, ' ').replace(/[^a-z0-9\\u0980-\\u09FF]+/g, ' ').replace(/\\b(area|district|city)\\b/g, ' ').replace(/\\s+/g, ' ').trim();
+    const hit = (name) => {
+      const c = core(name);
+      const full = String(name || '').toLowerCase().replace(/[^a-z0-9\\u0980-\\u09FF]+/g, ' ').replace(/\\s+/g, ' ').trim();
+      if (!c) return 0;
+      if (q.indexOf(full) !== -1) return 1000 + full.length;
+      if (q === c || q.indexOf(' ' + c + ' ') !== -1 || q.indexOf(c + ' ') === 0 || q.slice(-(c.length + 1)) === ' ' + c) return c.length;
+      return 0;
+    };
+    const cj = await call(base + '/api/v3/cities');
+    const cities = cj && Array.isArray(cj.data) ? cj.data : (Array.isArray(cj) ? cj : []);
+    if (!cities.length) return null;
+    const areasFor = async (id) => {
+      const aj = await call(base + '/api/v3/areas-by-city/' + encodeURIComponent(id));
+      return aj && Array.isArray(aj.data) ? aj.data : [];
+    };
+    const money = (n) => '৳' + Math.round(Number(n) || 0).toLocaleString('en-US');
+    const insideCity = cities.find((c) => Number(c.id) === 708 || /^dhaka city$/i.test(String(c.name || '').trim())) || null;
+    let insideRate = 60, outsideRate = 100;
+    if (insideCity) { const a = await areasFor(insideCity.id); const cs = a.map((x) => Number(x.cost)).filter((n) => Number.isFinite(n) && n > 0); if (cs.length) insideRate = Math.min.apply(null, cs); }
+    const otherCity = cities.find((c) => !insideCity || Number(c.id) !== Number(insideCity.id));
+    if (otherCity) { const a = await areasFor(otherCity.id); const cs = a.map((x) => Number(x.cost)).filter((n) => Number.isFinite(n) && n > 0); if (cs.length) outsideRate = Math.max.apply(null, cs); }
+    const uncertain = /\\b(not sure|unsure|don't know|dont know|maybe|might be|confused|no idea)\\b|jani na|ki na|নিশ্চিত না|জানি না|হতে পারে/i.test(raw);
+    if (uncertain) return 'ঢাকার ভেতরে (Dhaka City) হলে ডেলিভারি চার্জ ' + money(insideRate) + ', বাইরে হলে ' + money(outsideRate) + '।';
+    if (/outside|dhakar?\\s*bair|dhaka\\s*er?\\s*bair|\\bbaire\\b|বাইরে/i.test(raw)) return 'Outside Dhaka delivery charge is ' + money(outsideRate) + ' (2-4 business days).';
+    const ranked = [];
+    for (const c of cities) { const s = hit(c.name); if (s > 0) ranked.push({ c, s, core: core(c.name) }); }
+    ranked.sort((a, b) => (b.s - a.s) || ((a.core === 'dhaka' ? 1 : 0) - (b.core === 'dhaka' ? 1 : 0)));
+    if (ranked.length) {
+      const w = ranked[0];
+      const a = await areasFor(w.c.id);
+      const cs = a.map((x) => Number(x.cost)).filter((n) => Number.isFinite(n) && n > 0);
+      const isInside = Number(w.c.id) === 708 || w.core === 'dhaka';
+      const cost = cs.length ? (isInside ? Math.min.apply(null, cs) : Math.max.apply(null, cs)) : (isInside ? insideRate : outsideRate);
+      return String(w.c.name) + ' is ' + (isInside ? 'inside Dhaka City' : 'outside Dhaka City') + ' — delivery charge ' + money(cost) + ' (' + (isInside ? '1-2' : '2-4') + ' business days).';
+    }
+    if (insideCity) {
+      const a = await areasFor(insideCity.id);
+      for (const x of a) {
+        const s = hit(x && x.name);
+        if (s > 0) return String(x.name) + ' is inside Dhaka City — delivery charge ' + money(Number(x.cost) || insideRate) + ' (1-2 business days).';
+      }
+    }
+    if (/inside\\s+(?:dhaka|city)|within\\s+dah?ka|dhaka\\s*city|ভিতরে|ঢাকায়/i.test(raw)) return 'Inside Dhaka City delivery charge is ' + money(insideRate) + ' (1-2 business days).';
+    return null;
+  } catch (e) { return null; }
+}
 let supportIntentGuard = false;
 let orderProblemGuard = false;
 try {
@@ -1699,7 +1798,7 @@ if (leakedTool || supportIntentGuard || orderProblemGuard) {
     const q = (leakedInput + ' ' + custMsg).toLowerCase();
     let settings = null;
     try {
-      settings = await call(base + '/api/v3/business-settings?q=shipping_cost_admin,flat_rate_shipping_cost,shipping_type,contact_phone,contact_email,contact_address');
+      settings = await call(base + '/api/v3/business-settings?q=flat_rate_shipping_cost,shipping_type,contact_phone,contact_email,contact_address');
     } catch {}
     const sm = {};
     if (settings && Array.isArray(settings.data)) {
@@ -1708,13 +1807,16 @@ if (leakedTool || supportIntentGuard || orderProblemGuard) {
     const phone = sm.contact_phone || '+8801775-423477';
     const email = sm.contact_email || 'info@perfectobd.com';
     const address = sm.contact_address || 'Perfecto, Shop No: 14, 2nd Floor, Rankin Square Market, 32 Rankin St, Dhaka 1203';
-    const off = sm.shipping_cost_admin || (sm.flat_rate_shipping_cost && String(sm.flat_rate_shipping_cost) !== '0' ? sm.flat_rate_shipping_cost : null);
+    const off = sm.flat_rate_shipping_cost && String(sm.flat_rate_shipping_cost) !== '0' ? sm.flat_rate_shipping_cost : null;
     const web = 'https://perfectobd.com';
+    const dCharge = await lookupDeliveryCharge(q);
     if (supportIntentGuard || leakedTool === 'support_specialist') {
       if (/dermatolog|doctor|appointment|consultation|skin consult|ডার্মাটোলজ|ডাক্তার|অ্যাপয়েন্ট|পরামর্শ/.test(q)) {
         ans = bn
           ? 'পারফেক্টো বিডি-তে ডার্মাটোলজিস্ট সাপোর্ট রয়েছে — সার্টিফাইড ডাক্তাররা আপনার ত্বকের সমস্যা নিয়ে পরামর্শ দিতে পারবেন। অ্যাপয়েন্টমেন্ট বুক করুন এখানে: ' + web + '/doctors\\nসাহায্যের জন্য যোগাযোগ করুন: ' + phone + ' (সকাল ১০টা - রাত ৮টা) / ' + email
           : 'Perfecto BD offers Dermatologist Support - certified doctors can advise on your skin concern. Book an appointment here: ' + web + '/doctors\\nFor help booking, contact us at ' + phone + ' (10am-8pm) or ' + email + '.';
+      } else if (/tiktok|instagram|facebook|youtube|social media|সোশ্যাল/.test(q)) {
+        ans = 'TikTok: https://tiktok.com/@perfectobd1\\nInstagram: https://www.instagram.com/perfectobd1\\nYouTube: https://www.youtube.com/@perfectobd\\nFacebook: https://www.facebook.com/perfectobd1';
       } else if (/contact|phone|email|address|hotline|human|speak|talk|নম্বর|যোগাযোগ|ফোন|ইমেইল|ঠিকানা|হটলাইন|কথা/.test(q)) {
         ans = bn
           ? 'আপনি আমাদের সাথে এই নম্বরে যোগাযোগ করতে পারেন: ' + phone + '\\nইমেইল: ' + email + '\\nঠিকানা: ' + address + '\\nযোগাযোগের অন্যান্য উপায়: ' + web + '/pages/contact-us'
@@ -1749,10 +1851,12 @@ if (leakedTool || supportIntentGuard || orderProblemGuard) {
         ans = bn
           ? 'বর্তমান অফার অনুযায়ী ৳১,২০০-এর বেশি অর্ডারে ফ্রি শিপিং প্রযোজ্য। বিস্তারিত: ' + web + '/pages/shipping-delivery'
           : 'Free shipping applies on orders over ৳1,200 as part of our current promotion. Details: ' + web + '/pages/shipping-delivery';
-      } else if (/deliver|shipping|ship|ডেলিভারি|শিপিং|কবে/.test(q) && /cost|charge|fee|koto|কত|খরচ|চার্জ/.test(q)) {
-        ans = bn
-          ? 'ডেলিভারি চার্জ ' + (off ? '৳' + off : 'এলাকাভিত্তিক') + '। স্ট্যান্ডার্ড ডেলিভারি ২-৪ কার্যদিবস (ঢাকায় ১-২ দিন)। বিস্তারিত: ' + web + '/pages/shipping-delivery'
-          : 'Delivery charge is ' + (off ? '৳' + off : 'area-based') + '. Standard delivery takes 2-4 business days (1-2 days in Dhaka). Details: ' + web + '/pages/shipping-delivery';
+      } else if (/deliver|shipping|ship|ডেলিভারি|শিপিং/.test(q) && (/cost|charge|fee|koto|কত|খরচ|চার্জ/.test(q) || dCharge)) {
+        ans = dCharge
+          ? dCharge + ' বিস্তারিত: ' + web + '/pages/shipping-delivery'
+          : (bn
+            ? 'ঢাকার ভেতরে (Dhaka City) হলে ডেলিভারি চার্জ ৬০ টাকা, ঢাকার বাইরে হলে ১০০ টাকা। স্ট্যান্ডার্ড ডেলিভারি ২-৪ কার্যদিবস (ঢাকায় ১-২ দিন)। বিস্তারিত: ' + web + '/pages/shipping-delivery'
+            : 'Delivery charge is ৳60 inside Dhaka City and ৳100 outside Dhaka. If your area is inside Dhaka City, it is ৳60; otherwise ৳100. Standard delivery takes 2-4 business days (1-2 days in Dhaka). Details: ' + web + '/pages/shipping-delivery');
       } else if (/deliver|shipping|ship|ডেলিভারি|শিপিং|কবে/.test(q)) {
         ans = bn
           ? 'স্ট্যান্ডার্ড ডেলিভারি সারা বাংলাদেশে ২-৪ কার্যদিবস, ঢাকায় ১-২ দিন। বিস্তারিত: ' + web + '/pages/shipping-delivery'
