@@ -354,7 +354,9 @@ try {
   const h = $('Webhook').first().json.headers || {};
   ip = String(h['cf-connecting-ip'] || h['x-real-ip'] || h['x-forwarded-for'] || '').split(',')[0].trim();
 } catch (e) {}
-return [{ json: { action: 'pre-reply', text: p.chatInput, user_key: p.userId, ip, eval: !!p.evalMode } }];
+const prof = Object.assign({}, p.profile || {}, (p.action && p.action.type === 'profile-answers' && p.action.answers) || {});
+const profileReady = !!(String(prof.skin || '').trim() && String(prof.age || '').trim());
+return [{ json: { action: 'pre-reply', text: p.chatInput, user_key: p.userId, ip, eval: !!p.evalMode, profile_ready: profileReady } }];
 `;
 
 // Merges the notebook answer into Prepare Input's item. Fails OPEN: if

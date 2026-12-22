@@ -451,7 +451,7 @@ battery.push(['catalog: price range between 1000 and 2000 stays in range', 'cata
 }]);
 
 battery.push(['catalog: product suggestions always use product-grid, never carousel', 'catalog', true, async () => {
-  const { json } = await postChat({ message: 'moisturizer dekhao', profile: { skin: 'Oily', age: '25-34' } });
+  const { json } = await postChat({ message: 'moisturizer dekhao', profile: { skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under ৳1500' } });
   const types = (json?.blocks || []).map((b) => b.type);
   return { ok: types.includes('product-grid') && !types.includes('product-carousel'), detail: `blocks=${types.join(',')}` };
 }]);

@@ -60,6 +60,7 @@ return [{ json: {
   user_key: String(b.user_key || '').slice(0, 120),
   ip: String(b.ip || '').slice(0, 64),
   eval: b.eval === true || b.eval === 'true',
+  profile_ready: b.profile_ready === true || b.profile_ready === 'true',
 } }];
 `;
 
@@ -192,6 +193,9 @@ const ENTRY_GATES = {
 };
 const examples = scored
   .filter(x => x.sim >= floor && (!ENTRY_GATES[x.r.entry_key] || ENTRY_GATES[x.r.entry_key].test(msgGate)))
+  // A ready profile (skin type + age known) must never get the ask-first
+  // example again: the customer already answered the profile questions.
+  .filter(x => !(req.profile_ready && x.r.entry_key === 'ask-before-suggesting'))
   .slice(0, k);
 const golden = rows.filter(r => r.golden_rule && r.lesson);
 
@@ -209,6 +213,7 @@ if (golden.length || examples.length) {
   }
   lines.push('ADDRESS: never default to "ম্যাম"/"mam". When the customer\\'s gender is unknown, write "স্যার/ম্যাম" in Bengali or "Sir/Ma\\'am" in English. If CUSTOMER PROFILE shows Gender (or the customer said it), use স্যার/Sir for a man and ম্যাম/Ma\\'am for a woman. The staff examples below say ম্যাম as staff shorthand — adapt it, never copy it blindly.');
   lines.push('CUSTOMER PROFILE FIRST: if it already shows Skin and Age, do NOT repeat the ask-first questions from an example — go straight to the recommendation.');
+  if (req.profile_ready) lines.push('PROFILE READY: CUSTOMER PROFILE already has Skin and Age — NEVER ask skin type, age, allergy or profile questions again. Recommend products now from the saved profile; ignore any ask-first example or golden rule that would ask them again.');
   if (examples.length) {
     lines.push('');
     lines.push('Past customer questions most similar in meaning to this message, with how staff answered. Follow the SAME decision (e.g. if staff suggested no product, suggest no product, show no product cards, write META_PROFILE_ASK: [] and never ask about budget) and keep the same FACTS exact (numbers, links, policy) — but write the reply yourself; do not paste the staff text.');
