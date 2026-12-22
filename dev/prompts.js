@@ -209,6 +209,7 @@ export const SUPPORT_POLICIES = `Authoritative store policies (answer from these
 - IMPORTER STICKER: every product we sell has an importer sticker (staff answer, client review 2026-11-01; Matrix is the one known exception — it carries a barcode and BSTI seal instead). Say so plainly and short, e.g. "Our every product has an importer sticker, ma'am." Never say "our policy has no information", and do not send them to the hotline or add an FAQ link for this question.
 - WARRANTY: Products are covered by the brand's warranty where applicable.
 - CONTACT: Phone +8801775-423477, Email info@perfectobd.com. Shop address: Perfecto, Shop No: 14, 2nd Floor, Rankin Square Market, 32 Rankin St, Dhaka 1203.
+- COMPANY: Founded in 2018. Authorized distributor for Iunik, Imagic, Beauty Glazed, Phoera, Pink Flash, Focallure, Maange.
 - SOCIAL: TikTok https://tiktok.com/@perfectobd1 | Instagram https://www.instagram.com/perfectobd1 | YouTube https://www.youtube.com/@perfectobd | Facebook https://www.facebook.com/perfectobd1
 - DERMATOLOGIST: Perfecto BD offers an online dermatologist consultation for 400 TK — the customer fills in this form: https://tinyurl.com/2wk9pxj8 (dermatologist page: https://perfectobd.com/doctors). Never invent a schedule or doctor name.`;
 

@@ -240,6 +240,20 @@ export const NOTEBOOK_SEED = [
   },
 
   // ---- authenticity: brand facts --------------------------------------------
+  {
+    key: 'company-founded', topic: 'brand fact',
+    q: 'Perfecto kobe shuru hoy?',
+    alt: 'company founding date | perfecto koto sal theke | পারফেক্টো কবে শুরু হয়েছে | প্রতিষ্ঠাকাল',
+    a: 'পারফেক্টো বিডি ২০১৮ সালে যাত্রা শুরু করেছে ম্যাম।',
+    lesson: 'Perfecto BD was founded in 2018.',
+  },
+  {
+    key: 'authorized-distributors', topic: 'brand fact',
+    q: 'apnara kon kon brand er distributor?',
+    alt: 'authorized distributor | kon brand er distributor apnara | ডিস্ট্রিবিউটর কোন কোন ব্র্যান্ড',
+    a: 'পারফেক্টো বিডি নিচের ব্র্যান্ডগুলোর ডিস্ট্রিবিউটর:\nIunik, Imagic, Beauty Glazed, Phoera, Pink Flash, Focallure, Maange',
+    lesson: 'Perfecto BD is an authorized distributor for: Iunik, Imagic, Beauty Glazed, Phoera, Pink Flash, Focallure, Maange.',
+  },
   { key: 'skin1004-qr', topic: 'brand fact', q: 'Skin1004 Hyalu-Cica Water-Fit Sun Serum authenticity check korbo kivabe?', alt: 'skin1004 asol kina', a: 'আমাদের সকল প্রোডাক্ট ১০০% অরিজিনাল এবং অথেন্টিক ম্যাম।\nআমাদের প্রতিটি প্রোডাক্টে ইমপোর্টার স্টিকার এবং বারকোড দেয়া আছে, এবং Skin1004 Hyalu Cica Water Fit Sun Serum 50 ml-টিতে অফিসিয়াল QR code দেয়া আছে, আপনি চাইলে চেক করতে পারবেন ম্যাম। বিস্তারিত জানতে: +8801775-423477', lesson: 'Skin1004: official QR code on the pack plus importer sticker and barcode.' },
   { key: 'celimax-qr', topic: 'brand fact', q: 'Celimax The Vita A Retinal Shot Tightening Booster authenticity kivabe ber korbo?', alt: 'celimax original kina', a: 'Celimax The Vita A Retinal Shot Tightening Booster - 15ml e official QR code deya thake mam, apni QR code scan kore authenticity check kore nite parben mam.', lesson: 'Celimax: official QR code — scan to verify.' },
   { key: 'dabo-hidden-tag', topic: 'brand fact', q: 'Dabo All In One Black Snail Repair Cream authenticity kivabe ber korbo?', alt: 'dabo asol kina', a: 'Dabo er product amra Bangladesh er ekmatro distributor Koba International theke source kore thaki.\nDabo All In One Black Snail Repair Cream 100 gm e security code deya ache mam, Hidden Tag app theke QR code scan kore authenticity check kore nite parben mam.', lesson: 'Dabo: sourced from Koba International (sole BD distributor); security code — verify with the Hidden Tag app.' },

@@ -725,6 +725,8 @@ battery.push(['delivery charge: unsure inside/outside Dhaka gets both rates', 's
   return { ok: /60|৬০/.test(r) && /100|১০০/.test(r), detail: r.slice(0, 140).replace(/\n/g, ' ') };
 }]);
 notebookCase('social links: TikTok link returned', 'apnader tiktok link din', (j, r) => /tiktok\.com\/@perfectobd1/i.test(r));
+notebookCase('company founded in 2018', 'perfecto kobe shuru hoy?', (j, r) => /2018|২০১৮/.test(r));
+notebookCase('authorized distributors list', 'apnara kon kon brand er distributor?', (j, r) => /Iunik/i.test(r) && /Imagic/i.test(r) && /Maange/i.test(r));
 notebookCase('shop address: Rankin Square, not "online only"', 'dokan ta kothay apnader?', (j, r) => /Rankin|র‍্যাংকিন|র্যাংকিন|Wari|ওয়ারী/i.test(r));
 notebookCase('importer sticker: yes on every product, no hotline deflection', 'apnader product e ki importer sticker deya ache ?',
   (j, r) => /স্টিকার|sticker/i.test(r) && !/\+?8801775/.test(r));

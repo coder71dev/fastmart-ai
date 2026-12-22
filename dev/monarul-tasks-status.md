@@ -28,7 +28,7 @@ Updated 2026-12-22. Plan: `~/.commandcode/plans/perfecto-ai-monarul-tasks.md`.
 
 ## Open / outside fastmart-ai
 
-- **6133** — needs client-provided company foundation date + full brand distributor list, then staff notebook rows.
+- **6133** — company founded 2018 and authorized distributors (Iunik, Imagic, Beauty Glazed, Phoera, Pink Flash, Focallure, Maange) added to notebook seed, support policies and evals. Deploy adds the new notebook rows and refreshes embeddings.
 - **6094** — deferred separate plan with storefront (`page_context` contract).
 - **6105** — AI conversationally offers optional phone/email when it makes sense (done in prompts); actual contact capture/storage and storefront persistence remain widget/storefront work.
 - **6132** — social links added to AI policies/notebook/fallback; adding the TikTok link to the storefront website footer remains website work.
