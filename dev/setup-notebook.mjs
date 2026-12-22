@@ -20,6 +20,10 @@
 // The API key must belong to the n8n owner and include Data Table read/write.
 // N8N_BASE_URL defaults to http://localhost:5678.
 import { NOTEBOOK_SEED } from './notebook-seed.js';
+// Load N8N_API_KEY / N8N_BASE_URL from .env on plain `node dev/setup-notebook.mjs`
+// runs (Node 20.12+, same as dev/sync.mjs). Shell env still wins.
+import { loadEnvFile } from 'node:process';
+try { loadEnvFile(); } catch {}
 
 const BASE = (process.env.N8N_BASE_URL || 'http://localhost:5678').replace(/\/+$/, '');
 const API_KEY = process.env.N8N_API_KEY || '';
