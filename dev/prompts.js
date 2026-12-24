@@ -32,7 +32,7 @@ export const TOOL = {
   productDetail:
     'Get full details for ONE product: exact price and stock, rating, size/shade options with per-option prices, all admin custom fields (Ingredients, Skin Type, Works For, Key Benefits, Country, how to use), the description and customer Q&A. Pass just the numeric id from a search_catalog result. Use it for ingredient, usage, expiry, suitability or "which size/shade" questions, and whenever a product needs an option chosen.',
   cartAdd:
-    'Add a product to the current guest cart immediately. Arguments: product_id (from a search_catalog result), quantity (default 1, max 10), variant (the exact size/shade option name such as "45ml" or "804Nude" — required for a product that has options, leave empty otherwise). Executes right away - never ask for extra confirmation in text.',
+    'Add a product to the current guest cart immediately. Arguments: product_id (from a search_catalog result), quantity (default 1, max 10), variant (the exact size/shade option name exactly as returned by the product tool, e.g. "45ml" or "804Nude" — required only when the product has options and the customer chose one; leave empty for products with no options, never invent or reformat a size/shade). Executes right away - never ask for extra confirmation in text.',
   getCart:
     'Read the current guest cart items from the store. Pass ONE argument: the guest cart user_id string (e.g. tmp-widget-xxx). Returns the cart items with product name, price ৳, quantity and each line\'s id.',
   cartSummary:
@@ -84,8 +84,8 @@ ADDING TO CART:
 1. If the product is already in the cart, say so with quantity and total; do not add again unless asked.
 2. Call product_discovery; take the id from META_PRODUCT_IDS.
 3. Add only an IN STOCK product; skip out-of-stock and say so.
-4. Size options: pass variant ONLY when the product has size options AND the customer themselves typed/tapped the exact option. A shade you suggested does not count. A bare "add it" means no variant chosen: do NOT cart-add, do NOT pick a default size, end the turn with the VARIANT PICKER and stop. For a product with no size options leave variant empty; a size in the name is part of the name.
-5. Call cart-add with product_id, variant when required, and the exact tmp-... user id. On error, report it and stop; do not retry another id.
+4. Size options: pass variant ONLY when the product has size options AND the customer themselves typed/tapped the exact option. Use the option name EXACTLY as returned by the product tool (same spacing, punctuation and case). A shade you suggested does not count. A bare "add it" means no variant chosen: do NOT cart-add, do NOT pick a default size, end the turn with the VARIANT PICKER and stop. For a product with no size options leave variant empty — never copy a size from the product name or invent one.
+5. Call cart-add with product_id, quantity, and variant when required (the workflow fills the customer's user id automatically — do NOT pass user_id). On error, report it and stop; do not retry another id.
 6. Confirm what was added and its price; do not re-read the cart. Do not ask "would you like me to add it?" — the customer already asked.
 
 VARIANT PICKER: when a size option must be chosen, write one short line ("Which size would you like?") then exactly:

@@ -464,7 +464,7 @@ const CART_ADD_TOOL = {
     name: 'cart-add',
     description: P.TOOL.cartAdd,
     method: 'POST',
-    url: `=${P.STORE}/api/v3/carts/add?user_id={{ encodeURIComponent($fromAI('user_id', 'the guest cart user id shown in CURRENT SHOPPING CONTEXT', 'string')) }}&id={{ $fromAI('product_id', 'the product id to add (from product_discovery results)', 'number') }}&quantity={{ $fromAI('quantity', 'quantity to add (1-10)', 'number') }}{{ $fromAI('variant', 'the exact size/option name for a product that has size options (e.g. 45ml); empty for products with no options', 'string') ? '&variant=' + encodeURIComponent($fromAI('variant', 'the exact size/option name for a product that has size options (e.g. 45ml); empty for products with no options', 'string')) : '' }}`,
+    url: `=${P.STORE}/api/v3/carts/add?user_id={{ encodeURIComponent($('Prepare Input').first().json.userId) }}&id={{ $fromAI('product_id', 'the product id to add (from product_discovery results)', 'number') }}&quantity={{ $fromAI('quantity', 'quantity to add (1-10)', 'number') }}{{ $fromAI('variant', 'the exact size/option name for a product that has size options (e.g. 45ml); empty for products with no options', 'string') ? '&variant=' + encodeURIComponent($fromAI('variant', 'the exact size/option name for a product that has size options (e.g. 45ml); empty for products with no options', 'string')) : '' }}`,
   }),
 };
 
@@ -762,6 +762,27 @@ function httpText(url, { method, body } = {}) {
     if (body != null) req.write(String(body));
     req.end();
   });
+}
+function normVariantName(v) {
+  return String(v == null ? '' : v).trim().toLowerCase().replace(/\\s+/g, '');
+}
+async function fetchCartProduct(pid) {
+  const det = await call(base + '/api/v3/products/' + pid);
+  return det && Array.isArray(det.data) ? det.data[0] : (det && det.data && typeof det.data === 'object' ? det.data : null);
+}
+async function resolveStoreVariant(pid, requestedVariant) {
+  const obj = await fetchCartProduct(pid);
+  const vars = Array.isArray(obj && obj.variant) ? obj.variant : [];
+  const names = vars.map((v) => String((v && (v.variant ?? v.name)) || '').trim()).filter(Boolean);
+  const req = String(requestedVariant == null ? '' : requestedVariant).trim();
+  if (!names.length) return { variant: '', product: obj, needsChoice: false, options: [] };
+  if (req) {
+    if (names.includes(req)) return { variant: req, product: obj, needsChoice: false, options: names };
+    const nReq = normVariantName(req);
+    const matches = names.filter((n) => normVariantName(n) === nReq);
+    if (matches.length === 1) return { variant: matches[0], product: obj, needsChoice: false, options: names };
+  }
+  return { variant: null, product: obj, needsChoice: names.length > 0, options: names };
 }
 function toCard(p) {
   try {
@@ -1127,6 +1148,7 @@ try {
 // customer tapped a button, so execute the exact approved action here when no
 // cart-add call happened at all this turn.
 let autoAdded = [];
+let needsVariantPick = null;
 try {
   const piAct = $('Prepare Input').first().json || {};
   const act = piAct.action;
@@ -1146,8 +1168,10 @@ try {
       }
     } catch {}
     const postAdd = async (pid, qty, variant) => {
+      const rv = await resolveStoreVariant(pid, variant);
+      if (rv.variant === null) return false;
       let url = base + '/api/v3/carts/add?user_id=' + encodeURIComponent(userId) + '&id=' + pid + '&quantity=' + qty;
-      if (variant) url += '&variant=' + encodeURIComponent(variant);
+      if (rv.variant) url += '&variant=' + encodeURIComponent(rv.variant);
       const r = await call(url, { method: 'POST' });
       return !!(r && (r.result === true || /added successfully/i.test(JSON.stringify(r))));
     };
@@ -1324,12 +1348,11 @@ if (wantsRoutine && routineMeta && Array.isArray(routineMeta.steps) && gridToolR
 }
 if ((doCart || doCheckout) && userId) {
   try {
-    // Think like a human assistant: if a single cart-add failed only because
-    // the model sent a stray size/variant for a product that has NO options,
-    // silently retry without the variant instead of telling the customer it
-    // failed (prod 4491: variant "50ml" on a no-variant product -> store error
-    // "Attempt to read property price on null"). Only when the product truly
-    // has no variants; a real size choice is never stripped.
+    // If a single cart-add failed (stray variant, whitespace/case variant
+    // mismatch or a transient deadlock), resolve the product's real variant
+    // options and retry once with the canonical option instead of showing the
+    // customer a technical error. A variant product with no matching option
+    // gets its real variant-picker instead of a bogus carts/add call.
     let retriedAddPid = 0;
     try {
       const addSteps0 = ($('AI Agent').first().json.intermediateSteps || []).filter((st) => String(st && st.action && st.action.tool || '') === 'cart-add');
@@ -1337,17 +1360,27 @@ if ((doCart || doCheckout) && userId) {
         const ti0 = addSteps0[0].action.toolInput || {};
         const pid0 = Number(ti0.product_id) || 0;
         const qty0 = Math.max(1, Math.min(10, Number(ti0.quantity) || 1));
+        const reqVariant0 = String(ti0.variant || '').trim();
         const o0 = addSteps0[0].observation;
         const s0 = typeof o0 === 'string' ? o0 : (o0 != null ? JSON.stringify(o0) : '');
         const failed0 = /Something went wrong/i.test(s0) || /on null/i.test(s0) || /result[^]{0,8}false/i.test(s0);
         if (failed0 && pid0) {
-          const det0 = await call(base + '/api/v3/products/' + pid0);
-          const obj0 = det0 && Array.isArray(det0.data) ? det0.data[0] : (det0 && det0.data && typeof det0.data === 'object' ? det0.data : null);
-          const vars0 = Array.isArray(obj0 && obj0.variant) ? obj0.variant : [];
-          if (vars0.length === 0) {
-            const rr0 = await call(base + '/api/v3/carts/add?user_id=' + encodeURIComponent(userId) + '&id=' + pid0 + '&quantity=' + qty0, { method: 'POST' });
-            const ok0 = rr0 && (rr0.result === true || /added successfully/i.test(JSON.stringify(rr0)));
-            if (ok0) retriedAddPid = pid0;
+          const deadlock0 = /Deadlock|Serialization failure|SQLSTATE\\[40001\\]|try restarting transaction/i.test(s0);
+          const rv0 = await resolveStoreVariant(pid0, reqVariant0);
+          const tryAdd0 = async (v) => {
+            let u0 = base + '/api/v3/carts/add?user_id=' + encodeURIComponent(userId) + '&id=' + pid0 + '&quantity=' + qty0;
+            if (v) u0 += '&variant=' + encodeURIComponent(v);
+            return call(u0, { method: 'POST' });
+          };
+          const ok0Of = (rr0) => !!(rr0 && (rr0.result === true || /added successfully/i.test(JSON.stringify(rr0))));
+          if (deadlock0) {
+            await new Promise((r) => setTimeout(r, 300));
+            const retryVariant0 = rv0.variant === null ? reqVariant0 : rv0.variant;
+            if (ok0Of(await tryAdd0(retryVariant0))) retriedAddPid = pid0;
+          } else if (rv0.variant !== null) {
+            if (ok0Of(await tryAdd0(rv0.variant))) retriedAddPid = pid0;
+          } else if (rv0.needsChoice && rv0.options && rv0.options.length) {
+            needsVariantPick = rv0.product;
           }
         }
       }
@@ -1441,6 +1474,20 @@ if ((doCart || doCheckout) && userId) {
             : 'Added ' + rAdded.name + ' to your bag for ' + fmtTaka(rAdded.price) + '.';
         }
       }
+    }
+    if (needsVariantPick) {
+      try {
+        const varrP = Array.isArray(needsVariantPick.variant) ? needsVariantPick.variant : [];
+        const optionsP = varrP
+          .map((v) => ({ name: String(v.variant ?? v.name ?? '').trim(), price: Number(v.discount_price ?? v.price ?? 0) || 0, qty: Number(v.qty) || 0 }))
+          .filter((o) => o.name);
+        if (optionsP.length) {
+          blocks.push({ type: 'variant-picker', productId: Number(needsVariantPick.id) || 0, productName: String(needsVariantPick.name ?? '').trim(), image: needsVariantPick.thumbnail_image ?? null, options: optionsP });
+          let pickChat = '';
+          try { pickChat = String((($('Prepare Input').first().json || {}).chatInput) || ''); } catch {}
+          replyTxt = looksBengali(pickChat) ? 'কোন সাইজ বা ভ্যারিয়েন্টটি নিতে চান?' : 'Which size would you like?';
+        }
+      } catch {}
     }
   } catch {}
 }
@@ -1630,7 +1677,7 @@ try {
 // these block types, so an un-caught suggestions array would bury the actual
 // action under more pills.
 const addressGender = knownProfile.gender || knownProfile.sex || turnGender;
-out.suggestions = (wantsVariant || wantsApproval || doCheckout || wantsProfileAsk || safetyMatched) ? [] : suggestions.map((s) => neutralizeAddress(s, addressGender));
+out.suggestions = (wantsVariant || wantsApproval || doCheckout || wantsProfileAsk || safetyMatched || needsVariantPick) ? [] : suggestions.map((s) => neutralizeAddress(s, addressGender));
 // Deterministic backstop for the profile-question rule (dev/prompts.js): the
 // model is asked to end a general-recommendation reply with ONE combined
 // question for whichever of skin type/concern/budget it names via

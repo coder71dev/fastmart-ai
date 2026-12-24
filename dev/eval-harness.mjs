@@ -269,6 +269,63 @@ battery.push(['checkout intent with an empty cart does not emit the block', 'car
   return { ok: !co && saysEmpty, detail: reply.slice(0, 120) };
 }]);
 
+// ---- cart variant / user-id regressions ------------------------------------
+// CeraVe 483 has real options 236ml and 56ml; the model previously sent "56 ml"
+// with an extra space and the store 500'd on a null variant price. The workflow
+// and store must canonicalize the option and still add the line.
+const VARIANT_WS_CART = `tmp-evalws-${RUN}`;
+battery.push(['cart-add: variant with extra whitespace resolves to the real option', 'cart', true, async () => {
+  const { status, json } = await postChat({
+    message: 'Add CeraVe Moisturizing Cream For Normal to Dry Skin (USA Variant) 56ml to the bag',
+    conversation_id: VARIANT_WS_CART,
+    user_id: VARIANT_WS_CART,
+    action: { type: 'variant-selected', product_id: 483, variant: '56 ml', quantity: 1 },
+  });
+  if (status !== 200 || !json) return { ok: false, detail: `http ${status}` };
+  const rows = await storeCart(VARIANT_WS_CART);
+  const line = rows.find((r) => Number(r.product_id) === 483);
+  if (!line) return { ok: false, detail: `no CeraVe line: ${JSON.stringify(rows)} | ${(json.reply || '').slice(0, 120)}` };
+  if (!/56\s*ml/i.test(String(line.variation || ''))) return { ok: false, detail: `wrong variation ${line.variation}` };
+  return { ok: true, detail: `${line.name} (${line.variation}) @${line.price}` };
+}]);
+
+// Product 2945 has no variants; a stray "80gm" from the model must not 500 —
+// the store/workflow should use the default stock row.
+const NO_VARIANT_CART = `tmp-evalnv-${RUN}`;
+battery.push(['cart-add: no-variant product ignores a stray variant', 'cart', true, async () => {
+  const { status, json } = await postChat({
+    message: 'Add Mamaearth Rice Oil-Free Face Moisturizer For Glass Skin to the bag',
+    conversation_id: NO_VARIANT_CART,
+    user_id: NO_VARIANT_CART,
+    action: { type: 'variant-selected', product_id: 2945, variant: '80gm', quantity: 1 },
+  });
+  if (status !== 200 || !json) return { ok: false, detail: `http ${status}` };
+  const rows = await storeCart(NO_VARIANT_CART);
+  const line = rows.find((r) => Number(r.product_id) === 2945);
+  if (!line) return { ok: false, detail: `no moisturizer line: ${JSON.stringify(rows)} | ${(json.reply || '').slice(0, 120)}` };
+  if (String(line.variation || '') !== '') return { ok: false, detail: `expected empty variation, got ${line.variation}` };
+  return { ok: true, detail: `${line.name} @${line.price}` };
+}]);
+
+// Numeric-looking account ids (not tmp-...) triggered a tool-schema failure when
+// the model passed user_id as a number. The workflow must fill user_id itself.
+battery.push(['cart-add: numeric-looking user id does not break the tool schema', 'cart', true, async () => {
+  const numericUser = String(900000000 + (Date.now() % 100000000));
+  const conv = `tmp-evalnum-${RUN}`;
+  const { status, json } = await postChat({
+    message: 'Add CeraVe Moisturizing Cream For Normal to Dry Skin (USA Variant) 56ml to the bag',
+    conversation_id: conv,
+    user_id: numericUser,
+    action: { type: 'variant-selected', product_id: 483, variant: '56ml', quantity: 1 },
+  });
+  if (status !== 200 || !json) return { ok: false, detail: `http ${status}` };
+  if (/Expected string|received number|tool input did not match/i.test(json.reply || '')) return { ok: false, detail: 'tool schema error leaked' };
+  const rows = await storeCart(numericUser);
+  const line = rows.find((r) => Number(r.product_id) === 483);
+  if (!line) return { ok: false, detail: `no line for numeric user: ${JSON.stringify(rows)} | ${(json.reply || '').slice(0, 120)}` };
+  return { ok: true, detail: `numeric user ${numericUser} added ${line.name} (${line.variation})` };
+}]);
+
 // ---- human-in-the-loop (variant-picker / approval) -------------------------
 // A paused tool call resumes when the widget posts a structured `action`. These
 // cases drive that path directly (they do NOT need product search), which is
