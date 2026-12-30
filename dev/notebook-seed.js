@@ -57,11 +57,18 @@ export const NOTEBOOK_SEED = [
 
   // ---- ask before suggesting -------------------------------------------------
   {
+    key: 'guest-contact-required', topic: 'ask first', golden: true,
+    q: 'kon product suggest korben?',
+    alt: 'apnar jonno kon product valo hobe | product suggest korar jonno ki lagbe | প্রোডাক্ট সাজেস্ট করার জন্য কি লাগবে',
+    a: 'সঠিক প্রোডাক্ট সাজেস্ট করার আগে আপনার নাম (কমপক্ষে ৩ অক্ষর) ও ১১ ডিজিটের বৈধ ফোন নম্বর জানাবেন স্যার/ম্যাম। ইমেইল দেওয়া ঐচ্ছিক।',
+    lesson: 'Before suggesting ANY product to a guest, require Name (minimum 3 characters) and a valid 11-digit Bangladeshi phone number (01... format); email is optional. Do not show product cards or recommend products until both Name and Phone are provided.',
+  },
+  {
     key: 'ask-before-suggesting', topic: 'ask first', golden: true,
     q: 'normal skin er jonno sunscreen konta use korbo?',
     alt: 'amar jonno kon serum valo hobe | kon moisturiser nibo | ki product use korbo suggest koren',
-    a: 'আপনার স্কিন টাইপ?\nআপনার বয়স?\nআপনার স্কিনে একনে বা এলার্জি প্রবলেম আছে ম্যাম কাইন্ডলি জানাবেন।',
-    lesson: 'Before recommending any skincare product, first ask skin type, age, and whether they have acne or allergy — unless they already told us. Do not list products in the same reply.',
+    a: 'আপনার নাম ও ১১ ডিজিটের ফোন নম্বর জানাবেন স্যার/ম্যাম (ইমেইল ঐচ্ছিক)।\nআপনার স্কিন টাইপ?\nআপনার বয়স?\nআপনার স্কিনে একনে বা এলার্জি প্রবলেম আছে ম্যাম কাইন্ডলি জানাবেন।',
+    lesson: 'Before suggesting any product to a guest, first collect name (min 3 characters) and a valid 11-digit BD phone number (email optional). For skincare also ask skin type, age, and whether they have acne or allergy — unless they already told us. Do not list products in the same reply.',
   },
 
   // ---- age rules -------------------------------------------------------------

@@ -12,6 +12,8 @@ Updated 2026-12-22. Plan: `~/.commandcode/plans/perfecto-ai-monarul-tasks.md`.
 | 6118 | Done | Live `store-settings` lookup + notebook delivery charges + eval. |
 | 6107 | Done | Makeup/non-skincare skip skin quiz and have NO age verification/age restriction; ONLY skincare is 18+. Prompts, notebook seed, deterministic response gate and evals updated. Existing `profile_questions` age options are sufficient (Under 18 vs 18+). Update live `age-18-plus` / `serum-age-17` rows and add `non-skincare-no-age` in AI Ops (or `setup-notebook.mjs` adds missing rows). |
 | 6117 | Done | Prompts + context now require product/brand/shade names and URLs to stay exactly as returned (English/Latin), no translation/transliteration. Eval case: Cica stays `Cica`, not `সিকা`. |
+| guest-contact | Done | Guest contact gate (2026-12-30): before suggesting ANY product to a guest (`user_id` starting `tmp`), require Name (min 3 chars with a letter) and valid 11-digit BD phone (`01[3-9]\d{8}`; `+880`/`880`/spaces normalized); email optional. Deterministic hold of product blocks + `profile-questions` form in `build-main.mjs`, prompt rules in `prompts.js`, `name`/`phone`/`email` rows added via `setup-notebook.mjs`, reference widget validation, `WIDGET-CONTRACT.md`, and `profile` evals. |
+| customers-dashboard | Done | Guest/customer name+phone+email exposed for AI Ops: merged `customer` object + flat fields on Prepare Input and Response outputs; `chat_customers` Data Table upserted by the `Save Customer` node every turn; logged-in numeric customers enriched via store `POST /api/v3/get-user-data`; readable through n8n Data Tables API / execution ingestion. |
 | 6114 | Verify | Server/n8n TZ is Asia/Dhaka and daily limit uses Dhaka day. If the complaint was about admin/order timestamps, it belongs to the store repo. |
 
 ## Verification evals added (run after deploy)
@@ -43,6 +45,6 @@ Updated 2026-12-22. Plan: `~/.commandcode/plans/perfecto-ai-monarul-tasks.md`.
 
 ## Deploy checklist
 
-1. Add/update the live notebook rows in perfecto-ai-ops (`age-18-plus`, `serum-age-17`, `non-skincare-no-age`, `social-links`, delivery lesson) — `node dev/setup-notebook.mjs` adds missing rows only.
+1. Add/update the live notebook rows in perfecto-ai-ops (`age-18-plus`, `serum-age-17`, `non-skincare-no-age`, `social-links`, delivery lesson) — `node dev/setup-notebook.mjs` adds missing rows only. For the guest-contact gate, `node dev/setup-notebook.mjs` also adds the `name`, `phone` and `email` rows to `profile_questions` and the `guest-contact-required` notebook row; run it before deploying `sync.mjs`.
 2. On n8n host: `git pull`, backup Postgres. First deploy must run `node dev/sync.mjs` directly (it creates the new `tool-delivery-charge` workflow before building specialists); after that `node dev/sync.mjs --check` works normally.
 3. Run `node dev/test-catalog-search.mjs` and targeted `node dev/eval-harness.mjs --group ...` against the deployed store.

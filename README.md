@@ -333,6 +333,8 @@ uses `fastmart_ai` for the AI/catalog DB. Both print the DB they chose. Override
 
 ## Push token usage to perfecto-ai-ops
 
+> **Customer contacts:** every turn upserts the guest/customer profile into the `chat_customers` n8n Data Table (`user_id, name, phone, email, skin, age, concern, budget, gender, is_guest, contact_ready, last_conversation_id, last_question, last_seen`), and the same `customer` / `customer_name` / `customer_phone` / `customer_email` fields are on the `Prepare Input` + `Response` outputs. AI Ops can read it through n8n's Data Tables REST API (`GET /api/v1/data-tables`, then `GET /api/v1/data-tables/{id}/rows`) or from execution data pulled by its n8n API/MCP ingestion. `node dev/setup-notebook.mjs` creates the table/columns; logged-in numeric customers are enriched from `POST /api/v3/get-user-data`.
+
 The token log runs inside n8n and already has the exact per-execution tokens and cost. To send them to perfecto-ai-ops over HTTP (so AI OPS does not need the n8n Postgres):
 
 1. On the AI OPS instance: `php artisan aiops:setup-token-push`. It prints `AIOPS_WEBHOOK_URL` and `AIOPS_WEBHOOK_SECRET`.

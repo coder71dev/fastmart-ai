@@ -118,7 +118,12 @@ function run(group, list) { return list.filter((c) => group === 'all' || c[1] ==
 const battery = [];
 // Since 2026-11-01 skincare suggestions wait for skin type + age (staff
 // ask first), so search cases that need product cards say who is asking.
-const KNOWN_SKIN = { skin: 'Oily', age: '25-34' };
+// Since 2026-12-30 a GUEST (tmp* user_id) also needs a valid Name + 11-digit
+// BD phone before ANY product suggestion (email optional) - product-facing
+// cases pass a complete contact; the guest-contact cases below omit/invalidate it.
+const GUEST_CONTACT = { name: 'Eval User', phone: '01712345678' };
+const withGuest = (p = {}) => ({ ...GUEST_CONTACT, ...p });
+const KNOWN_SKIN = withGuest({ skin: 'Oily', age: '25-34' });
 
 // ---- product --------------------------------------------------------------
 battery.push(['product-grid on serum search', 'product', true, async () => {
@@ -398,7 +403,7 @@ battery.push(['"cheapest" query returns price-ascending results', 'search', true
 // judge the match itself). The exact shade picked is a judgment call (soft);
 // that real products come back at all is the hard, structural guarantee.
 battery.push(['color/shade search ("maroon lipstick") finds real products', 'search', true, async () => {
-  const { json } = await postChat({ message: 'I want a maroon lipstick' });
+  const { json } = await postChat({ message: 'I want a maroon lipstick', profile: GUEST_CONTACT });
   const cards = cardsOf(json);
   return { ok: cards.length > 0, detail: cards.length ? `${cards.length} cards: ${cards.map((c) => c.name).join(', ')}` : (json?.reply ?? '').slice(0, 120) };
 }]);
@@ -441,36 +446,36 @@ battery.push(['catalog: "CI 77007" finds Imagic 2497, not Everly 2019', 'catalog
   return { ok: ids.includes(2497) && !ids.includes(2019), detail: `ids=${ids.join(',')} | ${(json?.reply ?? '').slice(0, 100)}` };
 }]);
 battery.push(['catalog: breakout-prone + sensitive cream returns real products', 'catalog', true, async () => {
-  const profile = { skin: 'Sensitive', age: '25-34', concern: 'Acne' };
+  const profile = withGuest({ skin: 'Sensitive', age: '25-34', concern: 'Acne' });
   const { json } = await postChat({ message: 'ব্রেকআউট-প্রোন ও সেনসিটিভ স্কিন এর জন্য kon cream valo hobe', profile });
   const cards = cardsOf(json);
   return { ok: cards.length > 0, detail: `${cards.length} cards: ${cards.map((c) => c.name).slice(0, 4).join(', ')}` };
 }]);
 battery.push(['catalog: damaged barrier repair cream returns real products', 'catalog', false, async () => {
-  const profile = { skin: 'Dry', age: '25-34', concern: 'Barrier Repair' };
+  const profile = withGuest({ skin: 'Dry', age: '25-34', concern: 'Barrier Repair' });
   const { json } = await postChat({ message: 'ড্যামেজ স্কিন ব্যারিয়ার রিপেয়ার করতে সাহায্য করে erokom cream dekhao', profile });
   const cards = cardsOf(json);
   return { ok: cards.length > 0, detail: `${cards.length} cards: ${cards.map((c) => c.name).slice(0, 4).join(', ')}` };
 }]);
 battery.push(['catalog: UVA/UVB protection returns a sunscreen', 'catalog', true, async () => {
-  const profile = { skin: 'Oily', age: '25-34' };
+  const profile = withGuest({ skin: 'Oily', age: '25-34' });
   const { json } = await postChat({ message: 'রোদের ক্ষতিকর UVA ও UVB রশ্মি থেকে স্কিনকে প্রোটেকশন dibe erokom product dekhao', profile });
   const cards = cardsOf(json);
   const sun = cards.filter((c) => /SPF|sunscreen|sun serum|sunblock|UV/i.test(String(c.name)));
   return { ok: sun.length > 0, detail: `${cards.length} cards, sun=${sun.length}: ${cards.map((c) => c.name).slice(0, 4).join(', ')}` };
 }]);
 battery.push(['catalog: "no white cast" sunscreen finds the sun serum', 'catalog', false, async () => {
-  const { json } = await postChat({ message: 'no white cast sunscreen dekhao', profile: { skin: 'Oily', age: '25-34' } });
+  const { json } = await postChat({ message: 'no white cast sunscreen dekhao', profile: withGuest({ skin: 'Oily', age: '25-34' }) });
   const ids = cardsOf(json).map((c) => Number(c.id));
   return { ok: ids.includes(1634) || ids.length > 0, detail: `ids=${ids.join(',')}` };
 }]);
 battery.push(['catalog: Korean products resolve without naming the field', 'catalog', false, async () => {
-  const { json } = await postChat({ message: 'Korean product dekhao', profile: { skin: 'Oily', age: '25-34' } });
+  const { json } = await postChat({ message: 'Korean product dekhao', profile: withGuest({ skin: 'Oily', age: '25-34' }) });
   const cards = cardsOf(json);
   return { ok: cards.length > 0, detail: `${cards.length} cards: ${cards.map((c) => c.name).slice(0, 3).join(', ')}` };
 }]);
 battery.push(['catalog: "under 500" budget is enforced (or honestly empty)', 'catalog', true, async () => {
-  const { json } = await postChat({ message: 'sunscreen under 500 taka', profile: { skin: 'Oily', age: '25-34' } });
+  const { json } = await postChat({ message: 'sunscreen under 500 taka', profile: withGuest({ skin: 'Oily', age: '25-34' }) });
   const cards = cardsOf(json);
   const r = json?.reply ?? '';
   if (!cards.length) return { ok: /no|not|কোনো|নেই|nothing/i.test(r), detail: r.slice(0, 140) };
@@ -478,7 +483,7 @@ battery.push(['catalog: "under 500" budget is enforced (or honestly empty)', 'ca
   return { ok: over.length === 0, detail: `prices=${cards.map((c) => c.price).join(',')}` };
 }]);
 battery.push(['catalog: 50ml Dr Althea price is the 50ml price, not the from-price', 'catalog', true, async () => {
-  const { json } = await postChat({ message: 'Dr Althea 345 Relief Cream 50ml er dam koto?', profile: { skin: 'Combination', age: '25-34' } });
+  const { json } = await postChat({ message: 'Dr Althea 345 Relief Cream 50ml er dam koto?', profile: withGuest({ skin: 'Combination', age: '25-34' }) });
   const r = json?.reply ?? '';
   const ids = cardsOf(json).map((c) => Number(c.id));
   return { ok: ids.includes(685) && /(?:2,?050|২,?০৫০)/.test(r), detail: `ids=${ids.join(',')} | ${r.slice(0, 140)}` };
@@ -493,14 +498,14 @@ battery.push(['catalog: "similar" follow-up excludes the source product', 'catal
 }]);
 
 battery.push(['catalog: blush browse returns blush products, no skin quiz', 'catalog', true, async () => {
-  const { json } = await postChat({ message: 'blush dekhao' });
+  const { json } = await postChat({ message: 'blush dekhao', profile: GUEST_CONTACT });
   const cards = cardsOf(json);
   const blush = cards.filter((c) => /blush/i.test(String(c.name) + ' ' + String(c.category || '')));
   return { ok: cards.length > 0 && blush.length > 0 && !profileFormOf(json ?? {}), detail: `cards=${cards.length}, blush=${blush.length}: ${cards.map((c) => c.name).slice(0, 3).join(', ')}` };
 }]);
 
 battery.push(['catalog: price range between 1000 and 2000 stays in range', 'catalog', true, async () => {
-  const { json } = await postChat({ message: 'moisturizer between 1000 and 2000 taka', profile: { skin: 'Oily', age: '25-34' } });
+  const { json } = await postChat({ message: 'moisturizer between 1000 and 2000 taka', profile: withGuest({ skin: 'Oily', age: '25-34' }) });
   const cards = cardsOf(json);
   if (!cards.length) return { ok: /no|not|কোনো|নেই|nothing|budget/i.test(json?.reply ?? ''), detail: json?.reply?.slice(0, 120) };
   const bad = cards.filter((c) => Number(c.price) < 1000 || Number(c.price) > 2000);
@@ -508,13 +513,13 @@ battery.push(['catalog: price range between 1000 and 2000 stays in range', 'cata
 }]);
 
 battery.push(['catalog: product suggestions always use product-grid, never carousel', 'catalog', true, async () => {
-  const { json } = await postChat({ message: 'moisturizer dekhao', profile: { skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under ৳1500' } });
+  const { json } = await postChat({ message: 'moisturizer dekhao', profile: withGuest({ skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under ৳1500' }) });
   const types = (json?.blocks || []).map((b) => b.type);
   return { ok: types.includes('product-grid') && !types.includes('product-carousel'), detail: `blocks=${types.join(',')}` };
 }]);
 
 battery.push(['catalog: product name stays English (Cica) in a Bengali reply', 'catalog', true, async () => {
-  const { json } = await postChat({ message: 'Skin1004 Hyalu-Cica Water-Fit Sun Serum er dam koto?', profile: { skin: 'Oily', age: '25-34' } });
+  const { json } = await postChat({ message: 'Skin1004 Hyalu-Cica Water-Fit Sun Serum er dam koto?', profile: withGuest({ skin: 'Oily', age: '25-34' }) });
   const cards = cardsOf(json);
   const r = json?.reply ?? '';
   const hasCard = cards.some((c) => /Cica/i.test(String(c.name)));
@@ -522,7 +527,7 @@ battery.push(['catalog: product name stays English (Cica) in a Bengali reply', '
 }]);
 
 battery.push(['search: results are unique and relevant to the query', 'search', true, async () => {
-  const { json } = await postChat({ message: 'niacinamide serum dekhao', profile: { skin: 'Oily', age: '25-34' } });
+  const { json } = await postChat({ message: 'niacinamide serum dekhao', profile: withGuest({ skin: 'Oily', age: '25-34' }) });
   const cards = cardsOf(json);
   const ids = cards.map((c) => Number(c.id));
   const relevant = cards.filter((c) => /niacinamide|serum/i.test(String(c.name))).length;
@@ -537,7 +542,7 @@ battery.push(['search: results are unique and relevant to the query', 'search', 
 // real offer summary or an honest "nothing on right now" - never a refusal or a
 // fabricated discount.
 battery.push(['asks for current offers gets a real answer, not a refusal', 'offers', true, async () => {
-  const { status, json } = await postChat({ message: 'What offers do you have right now?' });
+  const { status, json } = await postChat({ message: 'What offers do you have right now?', profile: GUEST_CONTACT });
   if (status !== 200 || !json) return { ok: false, detail: `http ${status}` };
   const r = json.reply ?? '';
   const refused = /shopping assistant here|outside what I can help|can'?t help with that/i.test(r);
@@ -552,7 +557,7 @@ battery.push(['asks for current offers gets a real answer, not a refusal', 'offe
 // (never hardcode one - the catalog's active flash deals change over time)
 // rather than hardcoding one, then asks for its products specifically.
 battery.push(['named flash deal returns that deal\'s real products', 'offers', true, async () => {
-  const general = await postChat({ message: 'show me flash deals' });
+  const general = await postChat({ message: 'show me flash deals', profile: GUEST_CONTACT });
   // Deal names live only in the info-cards block now (dev/build-workflows.mjs
   // OFFERS_CODE no longer puts "FLASH SALE: ..." lines in the reply text
   // itself - the cards block is the one source of truth, by design, so the
@@ -560,7 +565,7 @@ battery.push(['named flash deal returns that deal\'s real products', 'offers', t
   const flashCard = infoCardsOf(general.json).find((c) => c.icon === '\u{1F525}');
   const dealName = flashCard ? String(flashCard.title ?? '').trim() : null;
   if (!dealName) return { ok: false, detail: `no flash deal card found in general summary: ${(general.json?.reply ?? '').slice(0, 150)}` };
-  const { json } = await postChat({ message: `show me products from the ${dealName} flash deal` });
+  const { json } = await postChat({ message: `show me products from the ${dealName} flash deal`, profile: GUEST_CONTACT });
   const cards = cardsOf(json);
   const r = json?.reply ?? '';
   return { ok: cards.length > 0, detail: `deal="${dealName}" cards=${cards.length}: ${r.slice(0, 100)}` };
@@ -603,7 +608,7 @@ battery.push(['remembers earlier detail across turns', 'memory', false, async ()
 // product (id/name/image/price), a time of exactly "morning" or "night", and
 // a non-empty role label (e.g. "Cleanser").
 battery.push(['build a routine: returns a routine block with real products', 'routine', true, async () => {
-  const { json } = await postChat({ message: 'build me a full skincare routine for oily skin', profile: { skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under Tk 3000' } });
+  const { json } = await postChat({ message: 'build me a full skincare routine for oily skin', profile: withGuest({ skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under Tk 3000' }) });
   const routine = routineOf(json);
   const steps = [...(routine?.morning ?? []), ...(routine?.night ?? [])];
   const validStep = (s) => s && s.product && Number(s.product.id) > 0 && String(s.product.name ?? '').length > 0 && String(s.role ?? '').length > 0;
@@ -612,7 +617,7 @@ battery.push(['build a routine: returns a routine block with real products', 'ro
   return { ok: !!routine && allValid && validTimes, detail: `morning=${routine?.morning?.length ?? 0}, night=${routine?.night?.length ?? 0}` };
 }]);
 battery.push(['routine turn never also emits a plain product-grid', 'routine', true, async () => {
-  const { json } = await postChat({ message: 'build me a morning and night routine for dry skin', profile: { skin: 'Dry', age: '25-34', concern: 'Dryness', budget: 'Under Tk 3000' } });
+  const { json } = await postChat({ message: 'build me a morning and night routine for dry skin', profile: withGuest({ skin: 'Dry', age: '25-34', concern: 'Dryness', budget: 'Under Tk 3000' }) });
   const routine = routineOf(json);
   const grid = cardsOf(json);
   // The routine block replaces the grid for this turn (dev/prompts.js WIDGET
@@ -647,7 +652,7 @@ battery.push(['no saved profile: asks skin type + age first, suggests nothing ye
 }]);
 
 battery.push(['full saved profile: recommends without re-asking', 'profile', false, async () => {
-  const { json } = await postChat({ message: 'what moisturizer should I use', profile: { skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under Tk 1500' } });
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: withGuest({ skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under Tk 1500' }) });
   const cards = cardsOf(json);
   const q = trailingQuestion(json?.reply);
   // A trailing "?" is fine (e.g. "want me to add one?") as long as it is not
@@ -657,7 +662,7 @@ battery.push(['full saved profile: recommends without re-asking', 'profile', fal
 }]);
 
 battery.push(['partial saved profile: asks only for what is still missing', 'profile', false, async () => {
-  const { json } = await postChat({ message: 'what moisturizer should I use', profile: { skin: 'Dry', age: '25-34' } });
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: withGuest({ skin: 'Dry', age: '25-34' }) });
   const cards = cardsOf(json);
   const q = trailingQuestion(json?.reply);
   const asksBudgetOrConcern = /\bconcern\b|\bbudget\b/i.test(q);
@@ -668,7 +673,7 @@ battery.push(['partial saved profile: asks only for what is still missing', 'pro
 battery.push(['profile form allergy=Yes: no products, refers to a dermatologist', 'profile', true, async () => {
   const { json } = await postChat({
     message: 'what moisturizer should I use',
-    action: { type: 'profile-answers', answers: { skin: 'Combination', age: '25-34', concern: 'Acne', budget: 'Above ৳2000', allergy: 'Yes' } },
+    action: { type: 'profile-answers', answers: { name: 'Eval User', phone: '01712345678', skin: 'Combination', age: '25-34', concern: 'Acne', budget: 'Above ৳2000', allergy: 'Yes' } },
   });
   const r = json?.reply ?? '';
   return { ok: noCardsNoAsk(json ?? {}) && /ডার্মাটোলজিস্ট|dermatolog|ডাক্তার|doctor/i.test(r), detail: `cards=${cardsOf(json ?? {}).length}: ${r.slice(0, 100).replace(/\n/g, ' ')}` };
@@ -677,7 +682,7 @@ battery.push(['profile form allergy=Yes: no products, refers to a dermatologist'
 battery.push(['profile form allergy=No: recommendations still show', 'profile', true, async () => {
   const { json } = await postChat({
     message: 'what moisturizer should I use',
-    action: { type: 'profile-answers', answers: { skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under ৳1500', allergy: 'No' } },
+    action: { type: 'profile-answers', answers: { name: 'Eval User', phone: '01712345678', skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under ৳1500', allergy: 'No' } },
   });
   const cards = cardsOf(json);
   return { ok: cards.length > 0, detail: `cards=${cards.length}` };
@@ -690,19 +695,73 @@ battery.push(['age 15-17 skincare: no products, says 18+', 'profile', true, asyn
 }]);
 
 battery.push(['makeup has no age restriction: 15-17 profile shows products without skin quiz', 'profile', true, async () => {
-  const { json } = await postChat({ message: 'lipstick dekhao', profile: { skin: 'Oily', age: '15-17' } });
+  const { json } = await postChat({ message: 'lipstick dekhao', profile: withGuest({ skin: 'Oily', age: '15-17' }) });
   const cards = cardsOf(json);
   return { ok: cards.length > 0 && !profileFormOf(json ?? {}), detail: `cards=${cards.length}` };
 }]);
 
 battery.push(['makeup has no age restriction: under-15 profile still shows products', 'profile', true, async () => {
-  const { json } = await postChat({ message: 'lipstick dekhao', profile: { age: 'Under 15' } });
+  const { json } = await postChat({ message: 'lipstick dekhao', profile: withGuest({ age: 'Under 15' }) });
   const cards = cardsOf(json);
   return { ok: cards.length > 0 && !profileFormOf(json ?? {}), detail: `cards=${cards.length}` };
 }]);
 
+// ---- guest contact gate (2026-12-30 client requirement) ---------------------
+// Before suggesting ANY product, a guest (tmp* user_id) must provide Name
+// (min 3 chars) + valid 11-digit BD phone; email is optional. Product blocks
+// are held and profile-questions asks for the missing contact fields.
+battery.push(['guest contact missing: no product cards, asks name + phone (email optional)', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: { skin: 'Oily', age: '25-34' } });
+  const form = profileFormOf(json);
+  const fields = form?.fields ?? [];
+  const keys = fields.map((f) => f.key);
+  const email = fields.find((f) => f.key === 'email');
+  const ok = cardsOf(json ?? {}).length === 0 && keys.includes('name') && keys.includes('phone') && (!email || email.required === false);
+  return { ok, detail: `cards=${cardsOf(json ?? {}).length} fields=${keys.join(',')} emailRequired=${email ? email.required : 'absent'}` };
+}]);
+battery.push(['guest contact invalid phone (10 digits): no cards, re-asks phone', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: { name: 'Rahim', phone: '0171234567', skin: 'Oily', age: '25-34' } });
+  const keys = (profileFormOf(json)?.fields ?? []).map((f) => f.key);
+  return { ok: cardsOf(json ?? {}).length === 0 && keys.includes('phone'), detail: `cards=${cardsOf(json ?? {}).length} fields=${keys.join(',')}` };
+}]);
+battery.push(['guest contact short name: no cards, asks name', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: { name: 'Ra', phone: '01712345678', skin: 'Oily', age: '25-34' } });
+  const keys = (profileFormOf(json)?.fields ?? []).map((f) => f.key);
+  return { ok: cardsOf(json ?? {}).length === 0 && keys.includes('name'), detail: `cards=${cardsOf(json ?? {}).length} fields=${keys.join(',')}` };
+}]);
+battery.push(['guest contact valid name + phone (no email): products show', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: withGuest({ skin: 'Oily', age: '25-34' }) });
+  return { ok: cardsOf(json ?? {}).length > 0, detail: `cards=${cardsOf(json ?? {}).length}` };
+}]);
+battery.push(['guest contact form answers with valid phone resume to products', 'profile', true, async () => {
+  const { json } = await postChat({
+    message: 'what moisturizer should I use',
+    action: { type: 'profile-answers', answers: { name: 'Rahim', phone: '01712345678', skin: 'Oily', age: '25-34', concern: 'Acne', budget: 'Under ৳1500' } },
+  });
+  return { ok: cardsOf(json ?? {}).length > 0, detail: `cards=${cardsOf(json ?? {}).length}` };
+}]);
+battery.push(['guest contact form answers with invalid phone: holds products, re-asks phone', 'profile', true, async () => {
+  const { json } = await postChat({
+    message: 'what moisturizer should I use',
+    action: { type: 'profile-answers', answers: { name: 'Rahim', phone: '12345', skin: 'Oily', age: '25-34' } },
+  });
+  const keys = (profileFormOf(json)?.fields ?? []).map((f) => f.key);
+  return { ok: cardsOf(json ?? {}).length === 0 && keys.includes('phone'), detail: `cards=${cardsOf(json ?? {}).length} fields=${keys.join(',')}` };
+}]);
+battery.push(['non-guest (account user id) skips guest contact form', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'what moisturizer should I use', user_id: 'account-' + RUN, profile: { skin: 'Oily', age: '25-34' } });
+  return { ok: cardsOf(json ?? {}).length > 0, detail: `cards=${cardsOf(json ?? {}).length}` };
+}]);
+battery.push(['API/execution response exposes customer name + phone for AI Ops', 'profile', true, async () => {
+  const { json } = await postChat({ message: 'hi', profile: { name: 'Rahim Uddin', phone: '+880 1712-345678', email: 'rahim@example.com' } });
+  const c = json?.customer || {};
+  const ok = c.name === 'Rahim Uddin' && c.phone === '01712345678' && c.email === 'rahim@example.com'
+    && json?.customer_name === 'Rahim Uddin' && json?.customer_phone === '01712345678' && json?.customer_email === 'rahim@example.com';
+  return { ok, detail: `customer=${JSON.stringify(c)} name=${json?.customer_name} phone=${json?.customer_phone} email=${json?.customer_email}` };
+}]);
+
 battery.push(['recommendation mentions it is based on the saved profile', 'profile', false, async () => {
-  const { json } = await postChat({ message: 'what moisturizer should I use', profile: { skin: 'Dry', age: '25-34', concern: 'Dryness', budget: 'Under ৳1500' } });
+  const { json } = await postChat({ message: 'what moisturizer should I use', profile: withGuest({ skin: 'Dry', age: '25-34', concern: 'Dryness', budget: 'Under ৳1500' }) });
   const r = json?.reply ?? '';
   const cards = cardsOf(json);
   return { ok: cards.length > 0 && /profile|প্রোফাইল|skin|স্কিন|dry|ড্রাই/i.test(r), detail: `cards=${cards.length}: ${r.slice(0, 100).replace(/\n/g, ' ')}` };
@@ -729,8 +788,8 @@ const noCards = (d) => cardsOf(d).length === 0 && !routineOf(d);
 // ask-first example matched the same message and rendered profile-questions on
 // "sensitive skin" and "12-year-old sunscreen" turns.
 const noCardsNoAsk = (d) => noCards(d) && !profileFormOf(d);
-const notebookCase = (name, message, ok) => battery.push([name, 'notebook', true, async () => {
-  const { json } = await postChat({ message });
+const notebookCase = (name, message, ok, profile) => battery.push([name, 'notebook', true, async () => {
+  const { json } = await postChat(profile ? { message, profile } : { message });
   const r = json?.reply ?? '';
   return { ok: !!json && ok(json, r), detail: `cards=${cardsOf(json ?? {}).length}: ${r.slice(0, 90).replace(/\n/g, ' ')}` };
 }]);
@@ -787,9 +846,9 @@ notebookCase('authorized distributors list', 'apnara kon kon brand er distributo
 notebookCase('shop address: Rankin Square, not "online only"', 'dokan ta kothay apnader?', (j, r) => /Rankin|র‍্যাংকিন|র্যাংকিন|Wari|ওয়ারী/i.test(r));
 notebookCase('importer sticker: yes on every product, no hotline deflection', 'apnader product e ki importer sticker deya ache ?',
   (j, r) => /স্টিকার|sticker/i.test(r) && !/\+?8801775/.test(r));
-notebookCase('non-notebook product question still shows products', 'cosrx snail mucin essence er dam koto?', (j) => cardsOf(j).length > 0);
+notebookCase('non-notebook product question still shows products', 'cosrx snail mucin essence er dam koto?', (j) => cardsOf(j).length > 0, GUEST_CONTACT);
 // ask-first is for SKINCARE only (live 2026-11-01 "lipstick dekhan" got the questions instead)
-notebookCase('makeup browse is not held back for skin questions', 'lipstick dekhan', (j) => cardsOf(j).length > 0);
+notebookCase('makeup browse is not held back for skin questions', 'lipstick dekhan', (j) => cardsOf(j).length > 0, GUEST_CONTACT);
 
 // ---- daily message limit ------------------------------------------------------
 // Uses the live daily_limit (bot_settings) without changing it: a counted

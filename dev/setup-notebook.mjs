@@ -64,6 +64,25 @@ export const TABLES = {
     ['changed_by', 'string'],
     ['test_result', 'string'],
   ],
+  // Every guest/customer who talks to the bot, latest profile/contact per
+  // user_id. Upserted by the main workflow ("Save Customer"); readable through
+  // n8n's Data Tables REST API (and AI Ops's n8n API/MCP ingestion).
+  chat_customers: [
+    ['user_id', 'string'],
+    ['name', 'string'],
+    ['phone', 'string'],
+    ['email', 'string'],
+    ['skin', 'string'],
+    ['age', 'string'],
+    ['concern', 'string'],
+    ['budget', 'string'],
+    ['gender', 'string'],
+    ['is_guest', 'boolean'],
+    ['contact_ready', 'boolean'],
+    ['last_conversation_id', 'string'],
+    ['last_question', 'string'],
+    ['last_seen', 'string'],
+  ],
 };
 
 export const DEFAULT_SETTINGS = [
@@ -209,15 +228,23 @@ async function main() {
 
   // profile form: staff ask age before suggesting (all products 18+, serum
   // 20+, snail/retinal 25+), so the form needs an age question. Added once.
+  // Guest contact gate (2026-12-30): name (min 3 chars) and 11-digit BD phone
+  // are required before suggesting any product; email is optional. Added once
+  // each; existing staff-edited rows are never overwritten.
   const pq = existing.find((t) => t.name === 'profile_questions');
   if (pq) {
     const pqRows = await allRows(pq.id);
-    if (!pqRows.some((r) => String(r.field_key).trim() === 'age')) {
-      await api('POST', `data-tables/${pq.id}/rows`, {
-        data: [{ field_key: 'age', label: 'Age', field_type: 'select', options: 'Under 18,18-19,20-24,25-34,35+', sort_order: 1.5, active: true }],
-        returnType: 'count',
-      });
-      console.log('profile_questions: added the age question');
+    const havePq = new Set(pqRows.map((r) => String(r.field_key || '').trim()));
+    const wantedPq = [
+      { field_key: 'name', label: 'Your name', field_type: 'text', options: '', sort_order: 0.5, active: true },
+      { field_key: 'phone', label: 'Phone number (11 digits)', field_type: 'text', options: '', sort_order: 0.6, active: true },
+      { field_key: 'email', label: 'Email (optional)', field_type: 'text', options: '', sort_order: 0.7, active: true },
+    ];
+    if (!havePq.has('age')) wantedPq.push({ field_key: 'age', label: 'Age', field_type: 'select', options: 'Under 18,18-19,20-24,25-34,35+', sort_order: 1.5, active: true });
+    const addPq = wantedPq.filter((r) => !havePq.has(r.field_key));
+    if (addPq.length) {
+      await api('POST', `data-tables/${pq.id}/rows`, { data: addPq, returnType: 'count' });
+      console.log('profile_questions: added ' + addPq.map((r) => r.field_key).join(', '));
     }
   }
 }

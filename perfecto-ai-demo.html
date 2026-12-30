@@ -954,13 +954,12 @@
                       <div class="space-y-2.5 px-3 py-3">
                         <template x-for="(f, fi) in (b.fields || [])" :key="f.key">
                           <div>
-                            <label class="mb-1 block text-[12px] font-medium text-ink/70" x-text="f.label"></label>
-                            <!-- radio-style pills (type 'select', one tap = the whole answer) or
+                            <label class="mb-1 block text-[12px] font-medium text-ink/70" x-text="f.label + (f.required ? ' *' : '')"></label>
+                            <!-- radio-style pills (type 'select', one tap = the whole answer),
                                  checkbox-style pills (type 'multiselect', tap toggles in/out, the
-                                 picks join as "this, that & other" on submit) — easier to tap than
-                                 a native select, especially on mobile, and matches the variant-
-                                 picker's own button-chip pattern above -->
-                            <div x-show="f.type !== 'text'" class="flex flex-wrap gap-1.5">
+                                 picks join as "this, that & other" on submit), or a text/tel/email
+                                 input (guest contact fields: name, phone, optional email) -->
+                            <div x-show="!['text', 'tel', 'email', 'phone'].includes(f.type)" class="flex flex-wrap gap-1.5">
                               <template x-for="o in f.options" :key="o">
                                 <button
                                   type="button"
@@ -971,14 +970,27 @@
                                 ></button>
                               </template>
                             </div>
-                            <input x-show="f.type === 'text'" x-model="ans[f.key]" type="text" class="w-full rounded-xl border border-sand bg-white px-2.5 py-2 text-[13px]" :placeholder="f.label" />
+                            <template x-if="['text', 'tel', 'email', 'phone'].includes(f.type)">
+                              <div>
+                                <input
+                                  x-model="ans[f.key]"
+                                  :type="(f.type === 'email' || f.key === 'email') ? 'email' : ((f.type === 'tel' || f.type === 'phone' || f.key === 'phone') ? 'tel' : 'text')"
+                                  :inputmode="(f.type === 'tel' || f.type === 'phone' || f.key === 'phone') ? 'tel' : ((f.type === 'email' || f.key === 'email') ? 'email' : null)"
+                                  :autocomplete="(f.type === 'email' || f.key === 'email') ? 'email' : ((f.type === 'tel' || f.type === 'phone' || f.key === 'phone') ? 'tel' : 'name')"
+                                  :placeholder="f.placeholder || f.label"
+                                  class="w-full rounded-xl border bg-white px-2.5 py-2 text-[13px]"
+                                  :class="profileFieldError(f, ans[f.key]) ? 'border-red-400' : 'border-sand'"
+                                />
+                                <p x-show="profileFieldError(f, ans[f.key])" class="mt-1 text-[11px] text-red-500" x-text="profileFieldError(f, ans[f.key])"></p>
+                              </div>
+                            </template>
                           </div>
                         </template>
                       </div>
                       <div class="px-3 pb-3">
                         <button
                           @click="submitProfileAnswers(b, ans)"
-                          :disabled="typing || mi !== messages.length - 1 || !Object.values(ans).some((v) => Array.isArray(v) ? v.length : v)"
+                          :disabled="typing || mi !== messages.length - 1 || !profileFormValid(b, ans)"
                           class="w-full rounded-full bg-clay py-2 text-center text-[12px] font-semibold text-cream transition disabled:opacity-40"
                           x-text="b.submitLabel || 'Continue'"
                         ></button>
@@ -1507,6 +1519,8 @@
               label: String(f.label ?? "").trim(),
               type: String(f.type ?? "select").trim() || "select",
               options: Array.isArray(f.options) ? f.options.map((o) => String(o).trim()).filter(Boolean) : [],
+              required: !!f.required,
+              placeholder: f.placeholder ? String(f.placeholder) : "",
             }))
             .filter((f) => f.key && f.label);
           if (!fields.length) return null;
@@ -2641,11 +2655,47 @@
           // profile-questions form submit — persist and re-send EVERY answer,
           // including age and any custom field the admin-editable question list
           // defines (e.g. allergy), so the backend sees them on later turns too.
+          normalizeProfilePhone(v) {
+            let s = String(v ?? "").trim().replace(/[\s\-().]/g, "");
+            if (s.startsWith("+880")) s = "0" + s.slice(4);
+            else if (s.startsWith("880")) s = "0" + s.slice(3);
+            else if (s.startsWith("+88")) s = "0" + s.slice(3);
+            return s;
+          },
+          profileFieldError(f, raw) {
+            const v = (raw ?? "").toString().trim();
+            if (!v) return "";
+            if (f.key === "phone" || f.type === "tel" || f.type === "phone") {
+              return /^01[3-9]\d{8}$/.test(this.normalizeProfilePhone(v)) ? "" : "Enter a valid 11-digit BD mobile number (e.g. 01XXXXXXXXX).";
+            }
+            if (f.key === "name") {
+              return (v.length >= 3 && /[a-zA-Z\u0980-\u09FF]/.test(v)) ? "" : "Enter your name (at least 3 characters).";
+            }
+            if (f.type === "email" || f.key === "email") {
+              return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v) ? "" : "Enter a valid email or leave it blank.";
+            }
+            return "";
+          },
+          profileFormValid(b, ans) {
+            const fields = b.fields || [];
+            const any = fields.some((f) => { const v = ans[f.key]; return Array.isArray(v) ? v.length : !!(v && String(v).trim()); });
+            const requiredOk = fields.filter((f) => f.required).every((f) => {
+              const v = (ans[f.key] ?? "").toString().trim();
+              return !!v && !this.profileFieldError(f, v);
+            });
+            const invalid = fields.some((f) => !!this.profileFieldError(f, ans[f.key]));
+            return any && requiredOk && !invalid;
+          },
           submitProfileAnswers(b, ans) {
+            if (!this.profileFormValid(b, ans)) {
+              this.notify("Please check the highlighted fields");
+              return;
+            }
             const answers = {};
             for (const f of b.fields || []) {
               const raw = ans[f.key];
-              const v = Array.isArray(raw) ? this.joinAnd(raw) : (raw || "").toString().trim();
+              let v = Array.isArray(raw) ? this.joinAnd(raw) : (raw || "").toString().trim();
+              if (v && (f.key === "phone" || f.type === "tel" || f.type === "phone")) v = this.normalizeProfilePhone(v);
               if (v) answers[f.key] = v;
             }
             if (!Object.keys(answers).length) return;

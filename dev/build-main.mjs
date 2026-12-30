@@ -95,17 +95,68 @@ function neutralizeAddress(text, gender) {
   const a = addressTerms(gender);
   return String(text == null ? '' : text)
     // Bengali needs an explicit boundary: "সমস্যার" (problem) contains the
-    // letters "স্যার", and \b is ASCII-only, so a plain replace corrupted
+    // letters "স্যার", and \\b is ASCII-only, so a plain replace corrupted
     // common words. The lookbehind/ahead keep it to a standalone address.
     .replace(/(?<![\\u0980-\\u09FF\\u200c\\u200d])(?:স্যার\\s*\\/\\s*ম্যাম|ম্যাম|স্যার)(?![\\u0980-\\u09FF])/g, a.bn)
     .replace(/\\b(?:sir\\s*\\/\\s*ma'?am|ma'?am|madam|mam|sir)\\b/gi, a.en);
 }
 `;
 
+// Guest contact gate (2026-12-30 client requirement): before suggesting ANY
+// product, a guest must provide a name (at least 3 characters) and a valid
+// 11-digit Bangladeshi mobile phone number. Email is optional. Shared by
+// Prepare Input (CUSTOMER PROFILE + GUEST CONTACT line) and Response
+// (deterministic hold + form backstop) so both sides agree on what is valid.
+const GUEST_CONTACT_CODE = `
+function normalizeGuestPhone(v) {
+  let s = String(v == null ? '' : v).trim().replace(/[\\s\\-().]/g, '');
+  if (s.indexOf('+880') === 0) s = '0' + s.slice(4);
+  else if (s.indexOf('880') === 0) s = '0' + s.slice(3);
+  else if (s.indexOf('+88') === 0) s = '0' + s.slice(3);
+  return s;
+}
+function isValidGuestPhone(v) {
+  return /^01[3-9]\\d{8}$/.test(normalizeGuestPhone(v));
+}
+function isValidGuestName(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (s.length < 3) return false;
+  return /[a-zA-Z\\u0980-\\u09FF]/.test(s);
+}
+function isValidGuestEmail(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return true;
+  return /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(s);
+}
+function isGuestUser(userId) {
+  return /^tmp/i.test(String(userId || '').trim());
+}
+function guestContactState(userId, prof) {
+  const p = (prof && typeof prof === 'object') ? prof : {};
+  const guest = isGuestUser(userId);
+  const rawName = String(p.name == null ? '' : p.name).trim();
+  const rawPhone = String(p.phone == null ? '' : p.phone).trim();
+  const rawEmail = String(p.email == null ? '' : p.email).trim();
+  const nameOk = isValidGuestName(rawName);
+  const phoneOk = isValidGuestPhone(rawPhone);
+  return {
+    guest,
+    name: rawName,
+    phone: phoneOk ? normalizeGuestPhone(rawPhone) : rawPhone,
+    email: rawEmail,
+    nameOk,
+    phoneOk,
+    emailOk: isValidGuestEmail(rawEmail),
+    emailMissing: !rawEmail,
+    ready: !guest || (nameOk && phoneOk),
+  };
+}
+`;
+
 // ---------------------------------------------------------------------------
 // Prepare Input + context builder (Code)
 // ---------------------------------------------------------------------------
-const PREPARE_CODE = `${LANG_DETECT}
+const PREPARE_CODE = `${LANG_DETECT}${GUEST_CONTACT_CODE}
 const body = $input.first().json.body ?? {};
 let msgRaw = (body.message ?? body.chatInput ?? '').toString().trim();
 const userId = (body.user_id ?? body.userId ?? '').toString().trim();
@@ -259,7 +310,7 @@ function buildActionLine(a) {
     // look empty and lose the turn.
     const ans = (a.answers && typeof a.answers === 'object') ? a.answers : {};
     if (!Object.values(ans).some((v) => String(v == null ? '' : v).trim() !== '')) return '';
-    return 'CUSTOMER ACTION: the customer just submitted the profile-questions form - CUSTOMER PROFILE above already reflects their answers. Proceed with the recommendation now using it; do not ask again.';
+    return 'CUSTOMER ACTION: the customer just submitted the profile-questions form - CUSTOMER PROFILE above already reflects their answers. If GUEST CONTACT is ready and the needed profile fields are present, proceed with the recommendation now using it; do not ask again for fields already provided. If a required field is still missing/invalid, ask only for that field once.';
   }
   if (t === 'approval') {
     const items = Array.isArray(a.items) ? a.items.filter((x) => x && intOf(x.product_id)).slice(0, 10) : [];
@@ -293,6 +344,41 @@ for (const src of [profile || {}, submittedAnswers || {}]) {
     if (v != null && String(v).trim() !== '') effProfile[k] = v;
   }
 }
+let contact = guestContactState(userId, effProfile);
+if (contact.phoneOk) effProfile.phone = contact.phone;
+else if (effProfile.phone != null) effProfile.phone = String(effProfile.phone).trim();
+if (effProfile.name != null) effProfile.name = String(effProfile.name).trim();
+if (effProfile.email != null) effProfile.email = String(effProfile.email).trim();
+// Logged-in customers (non-tmp numeric user_id) already have a store account;
+// enrich the execution-visible customer profile from the store's public lookup
+// (POST /api/v3/get-user-data). Guests get their contact from the profile form.
+let storeUser = null;
+if (!contact.guest && /^\\d+$/.test(userId)) {
+  try {
+    const ud = await call(base + '/api/v3/get-user-data', { method: 'POST', body: { ids: [Number(userId)] } });
+    if (ud && Array.isArray(ud.data) && ud.data[0]) storeUser = ud.data[0];
+  } catch (e) {}
+}
+if (storeUser) {
+  if (!effProfile.name && storeUser.name) effProfile.name = String(storeUser.name).trim();
+  if (!effProfile.phone && storeUser.phone) effProfile.phone = String(storeUser.phone).trim();
+  if (!effProfile.email && storeUser.email) effProfile.email = String(storeUser.email).trim();
+  contact = guestContactState(userId, effProfile);
+  if (contact.phoneOk) effProfile.phone = contact.phone;
+}
+const customer = {
+  user_id: userId,
+  name: effProfile.name || '',
+  phone: effProfile.phone || '',
+  email: effProfile.email || '',
+  skin: effProfile.skin || '',
+  age: effProfile.age || '',
+  concern: effProfile.concern || '',
+  budget: effProfile.budget || '',
+  gender: effProfile.gender || effProfile.sex || '',
+  is_guest: contact.guest,
+  contact_ready: contact.ready,
+};
 
 const parts = [];
 parts.push('[guest cart user: ' + userId + ']');
@@ -315,7 +401,7 @@ parts.push(cartTxt);
 // Extra keys (any staff-added profile_questions field, e.g. allergy) are shown
 // too, so the orchestrator can use them in the reply. Built-in keys keep their
 // fixed slots so the prompt's "not provided" checks still work.
-const BUILTIN_PROFILE_KEYS = new Set(['skin', 'age', 'concern', 'budget', 'gender', 'sex']);
+const BUILTIN_PROFILE_KEYS = new Set(['skin', 'age', 'concern', 'budget', 'gender', 'sex', 'name', 'phone', 'email']);
 const profileExtras = Object.keys(effProfile)
   .filter((k) => !BUILTIN_PROFILE_KEYS.has(k))
   .map((k) => k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) + ': ' + effProfile[k]);
@@ -324,7 +410,22 @@ parts.push('CUSTOMER PROFILE: Skin: ' + (effProfile.skin || 'not provided') +
   ' | Concern: ' + (effProfile.concern || 'not provided') +
   ' | Budget: ' + (effProfile.budget || 'not provided') +
   (effProfile.gender ? ' | Gender: ' + effProfile.gender : '') +
+  ' | Name: ' + (effProfile.name || 'not provided') +
+  ' | Phone: ' + (contact.phoneOk ? effProfile.phone : (effProfile.phone ? effProfile.phone + ' (invalid)' : 'not provided')) +
+  ' | Email (optional): ' + (effProfile.email || 'not provided') +
   (profileExtras.length ? ' | ' + profileExtras.join(' | ') : ''));
+if (contact.guest) {
+  if (contact.ready) {
+    parts.push('GUEST CONTACT: ready (valid Name and Phone provided - products may be suggested).');
+  } else {
+    const bad = [];
+    if (!contact.nameOk) bad.push('Name (at least 3 characters, must include a letter)' + (contact.name ? ' - got "' + contact.name + '"' : ''));
+    if (!contact.phoneOk) bad.push('Phone (valid 11-digit BD mobile like 01XXXXXXXXX)' + (contact.phone ? ' - got "' + contact.phone + '"' : ''));
+    parts.push('GUEST CONTACT: MISSING - required before suggesting ANY product. Missing/rejected: ' + bad.join('; ') + '. Email is optional. Do NOT call product_discovery or recommend/name/show any product this turn: reply with ONE short warm sentence, emit META_PROFILE_ASK with the missing guest fields, and stop.');
+  }
+} else {
+  parts.push('GUEST CONTACT: not required (customer is not a guest).');
+}
 
 if (actionLine) parts.push(actionLine);
 
@@ -339,7 +440,7 @@ if (looksBengali(msgRaw)) {
 const ctx ='CURRENT SHOPPING CONTEXT (authoritative - trust this over conversation history):\\n' + parts.join('\\n');
 const systemPrompt = ${JSON.stringify(P.ORCHESTRATOR)} + '\\n\\n' + ctx;
 
-return [{ json: { chatInput: msgRaw, userId, sessionId: conversationId, conversationId, turnId, profile, evalMode, action, systemPrompt } }];
+return [{ json: { chatInput: msgRaw, userId, sessionId: conversationId, conversationId, turnId, profile: effProfile, customer, customer_name: customer.name, customer_phone: customer.phone, customer_email: customer.email, name: customer.name, phone: customer.phone, email: customer.email, evalMode, action, isGuest: contact.guest, contactReady: contact.ready, systemPrompt } }];
 `;
 
 // ---------------------------------------------------------------------------
@@ -355,7 +456,7 @@ try {
   ip = String(h['cf-connecting-ip'] || h['x-real-ip'] || h['x-forwarded-for'] || '').split(',')[0].trim();
 } catch (e) {}
 const prof = Object.assign({}, p.profile || {}, (p.action && p.action.type === 'profile-answers' && p.action.answers) || {});
-const profileReady = !!(String(prof.skin || '').trim() && String(prof.age || '').trim());
+const profileReady = !!(String(prof.skin || '').trim() && String(prof.age || '').trim()) && (p.contactReady !== false);
 return [{ json: { action: 'pre-reply', text: p.chatInput, user_key: p.userId, ip, eval: !!p.evalMode, profile_ready: profileReady } }];
 `;
 
@@ -483,7 +584,7 @@ const CART_ADD_TOOL = {
 //  - markers + META footer are stripped from reply (system-only metadata).
 // Block failures must NEVER break the reply: everything is wrapped in try/catch.
 // ---------------------------------------------------------------------------
-const RESPONSE_CODE = `${LANG_DETECT}${ADDRESS_TERMS_CODE}
+const RESPONSE_CODE = `${LANG_DETECT}${ADDRESS_TERMS_CODE}${GUEST_CONTACT_CODE}
 // Every AI Agent reference below is by NAME ($('AI Agent'), never bare $input) -
 // Response now takes a SECOND input connection from Profile Questions Table
 // (see connections['Profile Questions Table'] below) so n8n's scheduler waits
@@ -930,7 +1031,7 @@ try {
   const pam = replyTxt.match(/META_PROFILE_ASK:\\s*(\\[.*?\\])/i);
   if (pam) {
     const parsed = JSON.parse(pam[1]);
-    const allowed = ['skin type', 'age', 'concern', 'budget'];
+    const allowed = ['name', 'phone', 'skin type', 'age', 'concern', 'budget'];
     if (Array.isArray(parsed)) {
       const picked = parsed.filter((s) => typeof s === 'string' && allowed.includes(s.trim().toLowerCase())).map((s) => s.trim().toLowerCase());
       profileAsk = allowed.filter((f) => picked.includes(f));
@@ -940,11 +1041,20 @@ try {
 // Never ask for a field the profile already has: live 2026-11-01 the model
 // asked "what is your age?" with Age: 25-34 right there in CUSTOMER PROFILE.
 let knownProfile = {};
+let guestContact = { guest: false, ready: true, nameOk: true, phoneOk: true, name: '', phone: '', email: '', emailMissing: true };
+let guestContactHold = false;
 try {
   const pi = $('Prepare Input').first().json || {};
   knownProfile = Object.assign({}, pi.profile || {}, (pi.action && pi.action.type === 'profile-answers' && pi.action.answers) || {});
-  const keyOfField = { 'skin type': 'skin', age: 'age', concern: 'concern', budget: 'budget' };
-  profileAsk = profileAsk.filter((f) => !String(knownProfile[keyOfField[f]] || '').trim());
+  try { guestContact = guestContactState(pi.userId, knownProfile); } catch {}
+  if (!guestContact.guest) profileAsk = profileAsk.filter((f) => f !== 'name' && f !== 'phone');
+  const keyOfField = { 'skin type': 'skin', age: 'age', concern: 'concern', budget: 'budget', name: 'name', phone: 'phone' };
+  profileAsk = profileAsk.filter((f) => {
+    const v = String(knownProfile[keyOfField[f]] || '').trim();
+    if (f === 'name') return !isValidGuestName(v);
+    if (f === 'phone') return !isValidGuestPhone(v);
+    return !v;
+  });
 } catch {}
 // A bare greeting is not a recommendation turn: live 2026-10-29 one "hello"
 // got the skin/concern/budget form and two other "hello"s did not. Drop the
@@ -1029,7 +1139,7 @@ try {
   notAvailableMatched = notAvailableHit;
 } catch {}
 if (safetyMatched) profileAsk = [];
-if (nonSkincare) profileAsk = [];
+if (nonSkincare) profileAsk = profileAsk.filter((f) => f === 'name' || f === 'phone');
 if (notAvailableMatched) {
   // The model often answers a "we don't sell this" question with the skin
   // quiz instead (eval 2026-12-07 whitening turn). Say the staff fact directly
@@ -1066,8 +1176,9 @@ try {
 let askFirstMatched = false;
 try { askFirstMatched = (($('Apply Notebook').first().json || {}).notebookMatches || []).includes('ask-before-suggesting'); } catch {}
 if (askFirstMatched && !safetyMatched) {
+  const contactAsk = profileAsk.filter((f) => f === 'name' || f === 'phone');
   const missing = ['skin type', 'age'].filter((f) => !String(knownProfile[f === 'skin type' ? 'skin' : f] || '').trim());
-  profileAsk = ['skin type', 'age', 'concern', 'budget'].filter((f) => profileAsk.includes(f) || missing.includes(f));
+  profileAsk = contactAsk.concat(['skin type', 'age', 'concern', 'budget'].filter((f) => profileAsk.includes(f) || missing.includes(f)));
 }
 // An offer/deal ask is never a skincare recommendation, so the ask-first
 // notebook rule must not apply to it. Live 2026-12-07: "show me products from
@@ -1084,7 +1195,7 @@ try {
   offerTurn = stepsOffer.some((st) => String(st && st.action && st.action.tool || '') === 'get_current_offers')
     || /\\b(offer|offers|deal|deals|sale|sales|flash|discount|promo|combo)\\b|অফার|ডিল|সেল|ছাড়/i.test(cmOffer);
 } catch {}
-if (offerTurn && !safetyMatched) profileAsk = [];
+if (offerTurn && !safetyMatched) profileAsk = profileAsk.filter((f) => f === 'name' || f === 'phone');
 // The orchestrator often drops META/marker lines when rephrasing, so also read
 // the specialists' raw tool results (intermediateSteps observations). The
 // product specialist always appends META_PRODUCT_IDS + [BLOCK product-grid];
@@ -1599,6 +1710,40 @@ try {
       if (['product-grid', 'product-carousel', 'routine', 'comparison'].includes(blocks[k] && blocks[k].type)) blocks.splice(k, 1);
     }
   }
+  // GUEST CONTACT GATE (2026-12-30): before suggesting ANY product a guest must
+  // have a valid Name (min 3 chars) and 11-digit BD phone in CUSTOMER PROFILE.
+  // If the model still emitted product cards (or asked via META_PROFILE_ASK, or
+  // just submitted a form) while a required contact field is missing/invalid,
+  // hold the products and show the form again for just the missing contact
+  // fields. Cart actions and safety/no-product turns are exempt.
+  try {
+    const guestNeed = guestContact.guest && !guestContact.ready;
+    const modelAskedContact = profileAsk.includes('name') || profileAsk.includes('phone');
+    const hasProductBlocks = blocks.some((b) => b && ['product-grid', 'product-carousel', 'routine', 'comparison'].includes(b.type));
+    if (guestNeed && !safetyMatched && !cartTurn && (hasProductBlocks || modelAskedContact || answeredNow)) {
+      let removedContact = 0;
+      for (let k = blocks.length - 1; k >= 0; k--) {
+        if (['product-grid', 'product-carousel', 'routine', 'comparison'].includes(blocks[k] && blocks[k].type)) { blocks.splice(k, 1); removedContact++; }
+      }
+      if (!guestContact.nameOk && !profileAsk.includes('name')) profileAsk.push('name');
+      if (!guestContact.phoneOk && !profileAsk.includes('phone')) profileAsk.push('phone');
+      guestContactHold = true;
+      if (removedContact || answeredNow) {
+        const bnG = looksBengali(cmG);
+        const badName = !guestContact.nameOk && !!guestContact.name;
+        const badPhone = !guestContact.phoneOk && !!guestContact.phone;
+        if (bnG) {
+          if (badPhone && !badName) replyTxt = 'আপনার ফোন নম্বরটি সঠিক নয় — ১১ ডিজিটের বৈধ বাংলাদেশি মোবাইল নম্বর দিন (যেমন ০১৭XXXXXXXX)। ✨';
+          else if (badName && !badPhone) replyTxt = 'আপনার নাম কমপক্ষে ৩ অক্ষরের হতে হবে। ✨';
+          else replyTxt = 'সঠিক প্রোডাক্ট সাজেস্ট করার আগে আপনার নাম ও ফোন নম্বর (ইমেইল ঐচ্ছিক) জানা দরকার স্যার/ম্যাম। ✨';
+        } else {
+          if (badPhone && !badName) replyTxt = 'Please check your phone number — enter a valid 11-digit BD mobile number (e.g. 01XXXXXXXXX). ✨';
+          else if (badName && !badPhone) replyTxt = 'Please enter your name (at least 3 characters). ✨';
+          else replyTxt = 'Before I suggest a product, please share your name and phone number (email optional). ✨';
+        }
+      }
+    }
+  } catch {}
   const mustAskFirst = !nonSkincare && (profileAsk.includes('skin type') || profileAsk.includes('age'));
   if (!answeredNow && !cartTurn && mustAskFirst) {
     let removed = 0;
@@ -1607,7 +1752,7 @@ try {
     }
     const isRoutine = /routine|regimen|rutin|রুটিন/i.test(cmG);
     // keep the model's own wording when it already asked without showing products
-    if (removed || isRoutine) {
+    if ((removed || isRoutine) && !guestContactHold) {
       replyTxt = looksBengali(cmG)
         ? (isRoutine ? 'আপনার ত্বকের ধরন অনুযায়ী রুটিনটি সাজিয়ে দেব। ✨' : 'সঠিক প্রোডাক্ট সাজেস্ট করার আগে আপনার কয়েকটি তথ্য জানা দরকার স্যার/ম্যাম। ✨')
         : (isRoutine ? "I'll tailor the routine to your skin. ✨" : 'To suggest the right product, I need a few details about your skin first. ✨');
@@ -1615,16 +1760,18 @@ try {
   }
 } catch {}
 let wantsProfileAsk = false;
-if (profileAsk.length && !wantsVariant && !wantsApproval && !doCheckout) {
+if ((profileAsk.length || guestContactHold) && !wantsVariant && !wantsApproval && !doCheckout) {
   try {
-    const keyOf = { 'skin type': 'skin', age: 'age', concern: 'concern', budget: 'budget' };
+    const keyOf = { 'skin type': 'skin', age: 'age', concern: 'concern', budget: 'budget', name: 'name', phone: 'phone' };
     const wantedKeys = profileAsk.map((f) => keyOf[f]).filter(Boolean);
-    // The four fields the orchestrator knows how to request. Any OTHER active
-    // row in the admin-editable table (e.g. allergy) is included too whenever
-    // the form is shown, so adding a question in the n8n Data Table UI is all
-    // it takes - no code change or redeploy. Already-answered fields are
-    // skipped, same rule as the built-in ones.
+    // The four skin fields the orchestrator has always been able to request,
+    // plus the guest contact rows (name/phone/email) added to the admin-editable
+    // table. Any OTHER active row (e.g. allergy) is included too whenever the
+    // form is shown, so adding a question in the n8n Data Table UI is all it
+    // takes - no code change or redeploy. Already-answered fields are skipped.
     const BUILTIN_KEYS = ['skin', 'age', 'concern', 'budget'];
+    const GUEST_KEYS = ['name', 'phone', 'email'];
+    const contactFieldsActive = guestContact.guest && (!guestContact.ready || profileAsk.includes('name') || profileAsk.includes('phone'));
     const rows = $('Profile Questions Table').all().map((it) => it.json);
     const fields = rows
       .map((r) => ({
@@ -1634,8 +1781,23 @@ if (profileAsk.length && !wantsVariant && !wantsApproval && !doCheckout) {
         options: String(r.options || '').split(',').map((o) => o.trim()).filter(Boolean),
       }))
       .filter((f) => f.key && f.label)
-      .filter((f) => !String(knownProfile[f.key] || '').trim())
-      .filter((f) => wantedKeys.includes(f.key) || !BUILTIN_KEYS.includes(f.key));
+      .filter((f) => {
+        if (f.key === 'name') return contactFieldsActive && !guestContact.nameOk;
+        if (f.key === 'phone') return contactFieldsActive && !guestContact.phoneOk;
+        if (f.key === 'email') return contactFieldsActive && guestContact.emailMissing;
+        return !String(knownProfile[f.key] || '').trim();
+      })
+      .filter((f) => {
+        if (GUEST_KEYS.includes(f.key)) return contactFieldsActive;
+        return wantedKeys.includes(f.key) || !BUILTIN_KEYS.includes(f.key);
+      })
+      .map((f) => {
+        const outF = { ...f };
+        if (f.key === 'name') { outF.required = true; outF.placeholder = 'Your name'; }
+        if (f.key === 'phone') { outF.required = true; outF.placeholder = '01XXXXXXXXX'; }
+        if (f.key === 'email') { outF.required = false; outF.placeholder = 'you@example.com (optional)'; }
+        return outF;
+      });
     if (fields.length) {
       blocks.push({ type: 'profile-questions', fields, submitLabel: 'Continue' });
       wantsProfileAsk = true;
@@ -1719,7 +1881,7 @@ if (profileAsk.length && !wantsVariant && !wantsApproval && !doCheckout && !pros
   let custBn = false;
   try { custBn = looksBengali(String((($('Prepare Input').first().json || {}).chatInput) || '')); } catch {}
   if (custBn || /[\\u0980-\\u09F1\\u09FC-\\u09FF]/.test(replyTxt)) {
-    const bnLabel = { 'skin type': '\u09b8\u09cd\u0995\u09bf\u09a8 \u099f\u09be\u0987\u09aa', age: '\u09ac\u09df\u09b8', concern: '\u0995\u09a8\u09b8\u09be\u09b0\u09cd\u09a8', budget: '\u09ac\u09be\u099c\u09c7\u099f' };
+    const bnLabel = { 'skin type': '\u09b8\u09cd\u0995\u09bf\u09a8 \u099f\u09be\u0987\u09aa', age: '\u09ac\u09df\u09b8', concern: '\u0995\u09a8\u09b8\u09be\u09b0\u09cd\u09a8', budget: '\u09ac\u09be\u099c\u09c7\u099f', name: '\u09a8\u09be\u09ae', phone: '\u09ab\u09cb\u09a8 \u09a8\u09ae\u09cd\u09ac\u09b0' };
     const bnFields = profileAsk.map((f) => bnLabel[f] || f);
     replyTxt = replyTxt.trim() + '\\n\u0986\u09aa\u09a8\u09be\u09b0 ' + joinFields(bnFields, ' \u098f\u09ac\u0982 ') + ' \u0995\u09c0, \u09af\u09be\u09a4\u09c7 \u0986\u09ae\u09bf \u098f\u099f\u09bf \u0986\u09b0\u0993 \u09ad\u09be\u09b2\u09cb\u09ad\u09be\u09ac\u09c7 \u09ac\u09c7\u099b\u09c7 \u09a6\u09bf\u09a4\u09c7 \u09aa\u09be\u09b0\u09bf?';
   } else {
@@ -1972,6 +2134,15 @@ const replyClean = neutralizeAddress(
   addressGender,
 );
 out.reply = replyClean;
+// Customer contact echoed for API/n8n-MCP readers (AI Ops also reads the
+// Save Customer Data Table and the Prepare Input execution data).
+try {
+  const ci = $('Prepare Input').first().json || {};
+  if (ci.customer) out.customer = ci.customer;
+  if (ci.customer_name != null) out.customer_name = ci.customer_name;
+  if (ci.customer_phone != null) out.customer_phone = ci.customer_phone;
+  if (ci.customer_email != null) out.customer_email = ci.customer_email;
+} catch {}
 // messages left today under the daily limit (null = no limit / not counted)
 try { const a = $('Apply Notebook').first().json; if (typeof a.remaining === 'number') out.remaining = a.remaining; } catch {}
 // token_usage stays null on this n8n version and that is not fixable in-workflow:
@@ -2266,13 +2437,70 @@ nodes.push(
   }),
 );
 
+// Every guest/customer contact upserted for AI Ops / n8n Data Tables API.
+// Runs in parallel with the main flow (errors never affect the reply) and
+// is skipped only if chat_customers doesn't exist yet on the instance.
+nodes.push(
+  node({
+    parameters: {
+      resource: 'row',
+      operation: 'upsert',
+      dataTableId: { __rl: true, mode: 'name', value: 'chat_customers', cachedResultName: 'chat_customers' },
+      matchType: 'allConditions',
+      filters: { conditions: [{ keyName: 'user_id', condition: 'eq', keyValue: '={{ $json.userId }}' }] },
+      columns: {
+        mappingMode: 'defineBelow',
+        value: {
+          user_id: '={{ $json.userId }}',
+          name: '={{ $json.customer.name }}',
+          phone: '={{ $json.customer.phone }}',
+          email: '={{ $json.customer.email }}',
+          skin: '={{ $json.customer.skin }}',
+          age: '={{ $json.customer.age }}',
+          concern: '={{ $json.customer.concern }}',
+          budget: '={{ $json.customer.budget }}',
+          gender: '={{ $json.customer.gender }}',
+          is_guest: '={{ $json.customer.is_guest }}',
+          contact_ready: '={{ $json.customer.contact_ready }}',
+          last_conversation_id: '={{ $json.conversationId }}',
+          last_question: '={{ $json.chatInput }}',
+          last_seen: '={{ $now.toISO() }}',
+        },
+        schema: [
+          { id: 'user_id', displayName: 'user_id', required: true, defaultMatch: true, display: true, type: 'string', canBeUsedToMatch: true },
+          { id: 'name', displayName: 'name', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'phone', displayName: 'phone', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'email', displayName: 'email', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'skin', displayName: 'skin', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'age', displayName: 'age', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'concern', displayName: 'concern', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'budget', displayName: 'budget', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'gender', displayName: 'gender', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'is_guest', displayName: 'is_guest', required: false, defaultMatch: false, display: true, type: 'boolean', canBeUsedToMatch: false },
+          { id: 'contact_ready', displayName: 'contact_ready', required: false, defaultMatch: false, display: true, type: 'boolean', canBeUsedToMatch: false },
+          { id: 'last_conversation_id', displayName: 'last_conversation_id', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'last_question', displayName: 'last_question', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'last_seen', displayName: 'last_seen', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+        ],
+      },
+      options: {},
+    },
+    name: 'Save Customer',
+    type: 'n8n-nodes-base.dataTable',
+    typeVersion: 1.1,
+    position: pos(1040, -620),
+    onError: 'continueRegularOutput',
+    alwaysOutputData: true,
+  }),
+);
+
 connections['Webhook'] = { main: [[{ node: 'Prepare Input', type: 'main', index: 0 }]] };
 connections['Prepare Input'] = { main: [[{ node: 'User ID Present?', type: 'main', index: 0 }]] };
 // If output 0 = true (error present) -> Respond 400; output 1 = false (normal) -> AI Agent.
 connections['User ID Present?'] = { main: [[{ node: 'Respond 400', type: 'main', index: 0 }], [{ node: 'Notebook Request', type: 'main', index: 0 }]] };
 connections['Notebook Request'] = { main: [[{ node: 'Notebook Check', type: 'main', index: 0 }]] };
 connections['Notebook Check'] = { main: [[{ node: 'Apply Notebook', type: 'main', index: 0 }]] };
-connections['Apply Notebook'] = { main: [[{ node: 'Over Daily Limit?', type: 'main', index: 0 }]] };
+connections['Apply Notebook'] = { main: [[{ node: 'Over Daily Limit?', type: 'main', index: 0 }, { node: 'Save Customer', type: 'main', index: 0 }]] };
 // true -> polite limit reply (no LLM call); false -> the normal turn
 connections['Over Daily Limit?'] = { main: [[{ node: 'Limit Reply', type: 'main', index: 0 }], [{ node: 'AI Agent', type: 'main', index: 0 }, { node: 'Profile Questions Table', type: 'main', index: 0 }]] };
 connections['Limit Reply'] = { main: [[{ node: 'Respond Success', type: 'main', index: 0 }]] };
