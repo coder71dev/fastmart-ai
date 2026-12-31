@@ -157,7 +157,8 @@ function guestContactState(userId, prof) {
 // Prepare Input + context builder (Code)
 // ---------------------------------------------------------------------------
 const PREPARE_CODE = `${LANG_DETECT}${GUEST_CONTACT_CODE}
-const body = $input.first().json.body ?? {};
+const webhookJson = (() => { try { return $('Webhook').first().json || {}; } catch (e) { return $input.first().json || {}; } })();
+const body = webhookJson.body ?? webhookJson ?? {};
 let msgRaw = (body.message ?? body.chatInput ?? '').toString().trim();
 const userId = (body.user_id ?? body.userId ?? '').toString().trim();
 // The caller's own conversation_id, when it sends one - falls back to userId
@@ -344,6 +345,33 @@ for (const src of [profile || {}, submittedAnswers || {}]) {
     if (v != null && String(v).trim() !== '') effProfile[k] = v;
   }
 }
+// The profile is client-managed, so an earlier profile-form answer ("allergy: Yes")
+// rides along even after the customer says otherwise in the chat ("no allergy",
+// "amr allergy nai", "allergy nei", Bangla "এলার্জি নেই"). Their latest words win:
+// clear the allergy fields for this turn before the model sees CUSTOMER PROFILE.
+function saysNoAllergyText(text) {
+  const s = String(text || '');
+  return /(?:\\b(?:no|not|don'?t|dont|do not|doesn'?t|does not|never|without)\\b[^.!?\\n]{0,28}\\ballerg\\w*)|(?:\\b(?:not\\s+)?allerg(?:ic|y)[^.!?\\n]{0,12}\\b(?:free|negative|none|no)\\b)|(?:\\ballerg\\w*\\s+(?:ache\\s+)?(?:nai|nei|na|nay|nhi)\\b)|(?:\\ballerg\\w*\\s+(?:hoy|hoye|hoi)?\\s*(?:na|nai|nei)\\b)|(?:allerg\\w*\\s*\\??\\s*[:\\-]\\s*(?:no|na|nai|nei|না|নেই)\\b)|(?:(?:এলার্জি|অ্যালার্জি)[^।\\n]{0,14}(?:নেই|নাই|না))|(?:(?:নেই|নাই|না)\\s*(?:কোনো\\s+)?(?:এলার্জি|অ্যালার্জি))/i.test(s);
+}
+// A cleared allergy is remembered server-side in chat_customers.allergy, because
+// the browser keeps echoing the old profile-form "Yes" until the customer
+// resubmits the form (this is read by the Load Customer Data Table node).
+let storedCustomer = {};
+try { storedCustomer = $('Load Customer').first().json || {}; } catch (e) { storedCustomer = {}; }
+const submittedAllergyYes = !!(submittedAnswers && Object.keys(submittedAnswers).some((k) => /allerg/i.test(k) && /^(yes|true|ha|hae|হ্যাঁ)/i.test(String(submittedAnswers[k] ?? '').trim())));
+const saysHasAllergy = !saysNoAllergyText(msgRaw) && /(?:\\b(?:i\\s+(?:have|had|am)|i'?m|we\\s+have|amar|amr|ami|has|have)\\b[^.!?\\n]{0,20}\\ballerg\\w*)|(?:\\ballerg(?:ic|y)\\b[^.!?\\n]{0,12}\\b(?:ache|hoy|hoye|ase|আছে)\\b)|(?:(?:এলার্জি|অ্যালার্জি)[^।\\n]{0,10}(?:আছে))/i.test(msgRaw);
+const allergyYesNow = submittedAllergyYes || saysHasAllergy;
+const storedAllergyNo = /^(no|na|nai|nei|না|নেই|false)$/i.test(String(storedCustomer.allergy ?? '').trim());
+const messageClearsAllergy = saysNoAllergyText(msgRaw);
+if (allergyYesNow) {
+  const keys = Object.keys(effProfile).filter((k) => /allerg/i.test(k));
+  if (keys.length === 0) keys.push('allergy');
+  for (const k of keys) effProfile[k] = 'Yes';
+} else if (messageClearsAllergy || storedAllergyNo) {
+  const keys = Object.keys(effProfile).filter((k) => /allerg/i.test(k));
+  if (keys.length === 0) keys.push('allergy');
+  for (const k of keys) effProfile[k] = 'No';
+}
 let contact = guestContactState(userId, effProfile);
 if (contact.phoneOk) effProfile.phone = contact.phone;
 else if (effProfile.phone != null) effProfile.phone = String(effProfile.phone).trim();
@@ -440,7 +468,7 @@ if (looksBengali(msgRaw)) {
 const ctx ='CURRENT SHOPPING CONTEXT (authoritative - trust this over conversation history):\\n' + parts.join('\\n');
 const systemPrompt = ${JSON.stringify(P.ORCHESTRATOR)} + '\\n\\n' + ctx;
 
-return [{ json: { chatInput: msgRaw, userId, sessionId: conversationId, conversationId, turnId, profile: effProfile, customer, customer_name: customer.name, customer_phone: customer.phone, customer_email: customer.email, name: customer.name, phone: customer.phone, email: customer.email, evalMode, action, isGuest: contact.guest, contactReady: contact.ready, systemPrompt } }];
+return [{ json: { chatInput: msgRaw, userId, sessionId: conversationId, conversationId, turnId, profile: effProfile, allergy: (() => { const k = Object.keys(effProfile).find((key) => /allerg/i.test(key)); return k ? String(effProfile[k] ?? '') : ''; })(), customer, customer_name: customer.name, customer_phone: customer.phone, customer_email: customer.email, name: customer.name, phone: customer.phone, email: customer.email, evalMode, action, isGuest: contact.guest, contactReady: contact.ready, systemPrompt } }];
 `;
 
 // ---------------------------------------------------------------------------
@@ -1173,13 +1201,22 @@ try {
   // No and got a recommendation with zero product blocks).
   const profAllergyNo = Object.keys(knownProfile).some((k) => /allerg/i.test(k) && /^(no|na|nai|nei|না|নেই|false)$/i.test(String(knownProfile[k] || '').trim()));
   const formAllergyNo = /allerg\\w*\\s*\\??\\s*[:\\-]\\s*(?:no|na|nai|nei|না|নেই)\\b/i.test(msg);
-  const noAllergy = profAllergyNo || formAllergyNo;
-  const msgForReaction = msg.replace(/(?:do you have\\s+)?allerg\\w*\\s*\\??\\s*[:\\-]?\\s*(?:no|na|nai|nei|না|নেই)\\b/gi, ' ');
+  // Natural-language corrections beat the (client-managed, often stale) profile
+  // form answer: "no allergy", "I am not allergic", "amr allergy nai",
+  // "allergy nei", "allergy ache na", Bangla "এলার্জি নেই". Without this the
+  // stale profile "Yes" forced the safety reply and stripped the product cards
+  // (live 2026-12-31 conversation asst-myb6ln2ts809d3, execs 95271/95275).
+  const noAllergyRe = /(?:\\b(?:no|not|don'?t|dont|do not|doesn'?t|does not|never|without)\\b[^.!?\\n]{0,28}\\ballerg\\w*)|(?:\\b(?:not\\s+)?allerg(?:ic|y)[^.!?\\n]{0,12}\\b(?:free|negative|none|no)\\b)|(?:\\ballerg\\w*\\s+(?:ache\\s+)?(?:nai|nei|na|nay|nhi)\\b)|(?:\\ballerg\\w*\\s+(?:hoy|hoye|hoi)?\\s*(?:na|nai|nei)\\b)|(?:allerg\\w*\\s*\\??\\s*[:\\-]\\s*(?:no|na|nai|nei|না|নেই)\\b)|(?:(?:এলার্জি|অ্যালার্জি)[^।\\n]{0,14}(?:নেই|নাই|না))|(?:(?:নেই|নাই|না)\\s*(?:কোনো\\s+)?(?:এলার্জি|অ্যালার্জি))/i;
+  const msgAllergyNo = noAllergyRe.test(msg);
+  const noAllergy = profAllergyNo || formAllergyNo || msgAllergyNo;
+  const msgForReaction = msg
+    .replace(/(?:do you have\\s+)?allerg\\w*\\s*\\??\\s*[:\\-]?\\s*(?:no|na|nai|nei|না|নেই)\\b/gi, ' ')
+    .replace(noAllergyRe, ' ');
   const nbmSafe = noAllergy ? nbm.filter((k) => k !== 'allergy-skin') : nbm;
   const nbAllergy = nbmSafe.includes('allergy-skin');
   const nbOther = ['pregnancy-breastfeeding', 'cystic-acne', 'thin-skin-veins', 'age-18-plus', 'not-available'].some((k) => nbmSafe.includes(k));
   const reactionHit = reaction.test(msgForReaction);
-  allergyMatched = nbAllergy || reactionHit || profAllergy;
+  allergyMatched = nbAllergy || reactionHit || (profAllergy && !noAllergy);
   const notAvailableHit = notAvailable.test(msg);
   // Age policy: ONLY skincare is age-gated (18+). Makeup, hair, body,
   // fragrance and all other non-skincare products need no age verification or
@@ -2249,11 +2286,32 @@ nodes.push(
 );
 nodes.push(
   node({
+    // Server-side "allergy cleared" memory: the browser profile keeps sending
+    // an old profile-form allergy answer even after the customer corrects it in
+    // chat ("no allergy"/"amr allergy nai"), so the last cleared/confirmed state
+    // is read here before Prepare Input builds the profile.
+    parameters: {
+      resource: 'row',
+      operation: 'get',
+      dataTableId: { __rl: true, mode: 'name', value: 'chat_customers', cachedResultName: 'chat_customers' },
+      filters: { conditions: [{ keyName: 'user_id', condition: 'eq', keyValue: "={{ ($json.body || {}).user_id || ($json.body || {}).userId || '' }}" }] },
+      returnAll: true,
+    },
+    name: 'Load Customer',
+    type: 'n8n-nodes-base.dataTable',
+    typeVersion: 1.1,
+    position: pos(110, 0),
+    onError: 'continueRegularOutput',
+    alwaysOutputData: true,
+  }),
+);
+nodes.push(
+  node({
     parameters: { mode: 'runOnceForAllItems', language: 'javaScript', jsCode: PREPARE_CODE },
     name: 'Prepare Input',
     type: 'n8n-nodes-base.code',
     typeVersion: 2,
-    position: pos(220, 0),
+    position: pos(240, 0),
   }),
 );
 nodes.push(
@@ -2516,6 +2574,7 @@ nodes.push(
           concern: '={{ $json.customer.concern }}',
           budget: '={{ $json.customer.budget }}',
           gender: '={{ $json.customer.gender }}',
+          allergy: '={{ $json.allergy }}',
           is_guest: '={{ $json.customer.is_guest }}',
           contact_ready: '={{ $json.customer.contact_ready }}',
           last_conversation_id: '={{ $json.conversationId }}',
@@ -2532,6 +2591,7 @@ nodes.push(
           { id: 'concern', displayName: 'concern', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
           { id: 'budget', displayName: 'budget', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
           { id: 'gender', displayName: 'gender', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
+          { id: 'allergy', displayName: 'allergy', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
           { id: 'is_guest', displayName: 'is_guest', required: false, defaultMatch: false, display: true, type: 'boolean', canBeUsedToMatch: false },
           { id: 'contact_ready', displayName: 'contact_ready', required: false, defaultMatch: false, display: true, type: 'boolean', canBeUsedToMatch: false },
           { id: 'last_conversation_id', displayName: 'last_conversation_id', required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: false },
@@ -2550,7 +2610,8 @@ nodes.push(
   }),
 );
 
-connections['Webhook'] = { main: [[{ node: 'Prepare Input', type: 'main', index: 0 }]] };
+connections['Webhook'] = { main: [[{ node: 'Load Customer', type: 'main', index: 0 }]] };
+connections['Load Customer'] = { main: [[{ node: 'Prepare Input', type: 'main', index: 0 }]] };
 connections['Prepare Input'] = { main: [[{ node: 'User ID Present?', type: 'main', index: 0 }]] };
 // If output 0 = true (error present) -> Respond 400; output 1 = false (normal) -> AI Agent.
 connections['User ID Present?'] = { main: [[{ node: 'Respond 400', type: 'main', index: 0 }], [{ node: 'Notebook Request', type: 'main', index: 0 }]] };

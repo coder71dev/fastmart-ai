@@ -77,6 +77,7 @@ export const TABLES = {
     ['concern', 'string'],
     ['budget', 'string'],
     ['gender', 'string'],
+    ['allergy', 'string'],
     ['is_guest', 'boolean'],
     ['contact_ready', 'boolean'],
     ['last_conversation_id', 'string'],
