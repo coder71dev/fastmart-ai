@@ -27,12 +27,13 @@
 // tokens PLUS another 2,714 tokens from the product_discovery specialist it
 // called, in a completely separate execution record).
 //
-// Cache credit: Google's implicit prompt cache only shows up on a
-// tool-calling turn's FIRST call, inside that call's own
-// intermediateSteps[0].action.messageLog[0].kwargs.usage_metadata
-// .input_token_details.cache_read — and only when it actually hit (not
-// guaranteed, see memory/project_gemini_cache_not_recoverable.md). Logged
+// Cache credit: Google's implicit prompt cache shows up in a call's own
+// usage_metadata.input_token_details.cache_read and only when it actually hit
+// (not guaranteed, see memory/project_gemini_cache_not_recoverable.md). Logged
 // as cached_tokens when present, left null otherwise; never guessed.
+// All LLM calls inside each AI Agent execution are counted: tool rounds from
+// intermediateSteps[].action.messageLog[] usage_metadata, plus the final round
+// from metadata.tracing (deduped if it repeats the last logged call).
 //
 // Pricing: only gemini-3.5-flash-lite's real published rate is known
 // (ai.google.dev/gemini-api/docs/pricing, checked 2026-10-22). A turn that
@@ -51,6 +52,7 @@
 // execution history read-only, never touches agent-chat or the specialists.
 import fs from 'node:fs';
 import { stableId } from './node-id.mjs';
+import { PRICING, decodeExecutionData, computeExecutionUsage } from './token-usage-core.mjs';
 
 const OUT = 'dev/out';
 let credConfig = {};
@@ -196,96 +198,41 @@ const EXTRACT_CODE = `
 // gemini-3.5-flash-lite (effective ~$0.24 in / ~$1.50 out; cached ~$0.03).
 // The AI OPS connector trusts cost_usd when present, so this must agree with
 // the registry or the report's "token value" and its reprice command disagree.
-const PRICING = { 'gemini-3.5-flash-lite': { in: 0.24, cached: 0.03, out: 1.50 } };
-function resolve(table) {
-  const memo = new Map();
-  function res(v) {
-    if (typeof v === 'string' && /^\\d+$/.test(v)) {
-      const n = +v;
-      if (n >= table.length) return v;
-      if (memo.has(n)) return memo.get(n);
-      memo.set(n, undefined);
-      const out = res(table[n]);
-      memo.set(n, out);
-      return out;
-    }
-    if (Array.isArray(v)) return v.map(res);
-    if (v && typeof v === 'object') {
-      const o = {};
-      for (const [k, val] of Object.entries(v)) o[res(k)] = res(val);
-      return o;
-    }
-    return v;
-  }
-  return res(table[0]);
-}
+const PRICING = ${JSON.stringify(PRICING)};
+${decodeExecutionData.toString()}
+${computeExecutionUsage.toString()}
 const out = [];
 for (const item of $input.all()) {
   const row = item.json;
   let root;
   try {
-    const parsed = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
-    root = Array.isArray(parsed) ? resolve(parsed) : parsed;
+    root = decodeExecutionData(row.data);
   } catch (err) {
-    continue; // unparseable or pathological this run - not inserted, so the next run retries it
+    continue;
   }
+  if (!root) continue;
   try {
-    const runData = (root && root.resultData && root.resultData.runData) || {};
-    const agentRuns = runData['AI Agent'] || [];
-    let inTok = 0, outTok = 0, cachedTok = null;
-    for (const run of agentRuns) {
-      const t = run && run.metadata && run.metadata.tracing;
-      if (t) { inTok += Number(t['llm.tokens.in']) || 0; outTok += Number(t['llm.tokens.out']) || 0; }
-    }
-    let provider = 'unknown', model = null;
-    if (runData['Gemini Model']) { provider = 'gemini'; model = ($env.GEMINI_MODEL_LABEL || 'gemini-3.5-flash-lite').replace(/^models\\//, ''); }
-    else if (runData['Google Gemini Chat Model']) { provider = 'gemini'; model = 'gemini (legacy node)'; }
-    else if (runData['OpenAI Chat Model']) { provider = 'commandcode'; model = 'deepseek-v4.1-flash'; }
-    try {
-      const steps = agentRuns[0] && agentRuns[0].data && agentRuns[0].data.main && agentRuns[0].data.main[0] && agentRuns[0].data.main[0][0] && agentRuns[0].data.main[0][0].json && agentRuns[0].data.main[0][0].json.intermediateSteps;
-      const um = steps && steps[0] && steps[0].action && steps[0].action.messageLog && steps[0].action.messageLog[0] && steps[0].action.messageLog[0].kwargs && steps[0].action.messageLog[0].kwargs.usage_metadata;
-      if (um && um.input_token_details && um.input_token_details.cache_read != null) cachedTok = Number(um.input_token_details.cache_read);
-    } catch (err) {}
-    const totalTok = inTok + outTok;
-    // The agent-chat execution carries the caller's identity in Prepare Input.
-    // Specialist executions have their own id; the Backfill Parent Session node
-    // copies these values down from the parent agent-chat row.
-    let sessionUserId = null, sessionConversationId = null;
-    try {
-      const prep = runData['Prepare Input'] && runData['Prepare Input'][0];
-      const pj = prep && prep.data && prep.data.main && prep.data.main[0] && prep.data.main[0][0] && prep.data.main[0][0].json;
-      if (pj) {
-        sessionUserId = pj.userId ? String(pj.userId) : null;
-        sessionConversationId = pj.conversationId ? String(pj.conversationId) : null;
-      }
-    } catch (err) {}
-    let cost = null;
-    const p = PRICING[model];
-    if (p) {
-      const cached = cachedTok || 0;
-      const fresh = Math.max(inTok - cached, 0);
-      cost = (fresh / 1e6) * p.in + (cached / 1e6) * p.cached + (outTok / 1e6) * p.out;
-    }
+    const u = computeExecutionUsage(root, { pricing: PRICING, env: $env });
     out.push({ json: {
       execution_id: row.id,
-      parent_execution_id: (root && root.parentExecution && root.parentExecution.executionId) ? Number(root.parentExecution.executionId) : null,
+      parent_execution_id: u.parent_execution_id,
       workflow_name: row.workflow_name || row.workflowId,
       mode: row.mode,
       status: row.status,
       started_at: row.startedAt,
       stopped_at: row.stoppedAt,
-      provider,
-      model,
-      input_tokens: inTok,
-      cached_tokens: cachedTok,
-      output_tokens: outTok,
-      total_tokens: totalTok,
-      cost_usd: cost,
-      user_id: sessionUserId,
-      conversation_id: sessionConversationId,
+      provider: u.provider,
+      model: u.model,
+      input_tokens: u.input_tokens,
+      cached_tokens: u.cached_tokens,
+      output_tokens: u.output_tokens,
+      total_tokens: u.total_tokens,
+      cost_usd: u.cost_usd,
+      user_id: u.user_id,
+      conversation_id: u.conversation_id,
     } });
   } catch (err) {
-    continue; // this row's shape surprised the extractor - skip it, not inserted, retried next run
+    continue;
   }
 }
 return out;

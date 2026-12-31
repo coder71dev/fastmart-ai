@@ -780,6 +780,60 @@ function stripRedundantProductLines(s) {
   if (/:\\s*$/.test(result)) result = result.replace(/:\\s*$/, '.');
   return result;
 }
+function productMatchesCards(name, cards) {
+  const tokenize = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9\\u0980-\\u09FF]+/g, ' ').replace(/\\s+/g, ' ').trim().split(' ').filter((w) => w.length > 1 && ['the','and','for','with','of','to','in','on','by','from'].indexOf(w) === -1);
+  const nt = tokenize(name);
+  if (!nt.length) return false;
+  return (cards || []).some((c) => {
+    const ct = tokenize(c && c.name);
+    if (!ct.length) return false;
+    const hits = nt.filter((w) => ct.indexOf(w) !== -1).length;
+    return hits / nt.length >= 0.6;
+  });
+}
+function stripMismatchedProductLines(s, cards) {
+  if (!Array.isArray(cards) || cards.length < 2) return s;
+  const lines = String(s ?? '').split('\\n');
+  const bulletRe = /^[-*•●‣·]\\s*/;
+  const productLineName = (raw) => {
+    const l = raw.trim();
+    if (!bulletRe.test(l)) return null;
+    const rest = l.replace(bulletRe, '').trim();
+    if (!/৳\\s*[\\d,]/.test(rest) || /\\*\\*/.test(rest)) return null;
+    if (!/৳\\s*[\\d,]+(?:\\s*,?\\s*-\\s*\\d+%)?\\s*[\\)）]?[.!]?$/.test(rest)) return null;
+    let name = rest
+      .replace(/\\s*[\\(（]\\s*(?:was\\s*)?৳\\s*[\\d,]+(?:\\s*,?\\s*-\\s*\\d+%)?\\s*[\\)）][.!]?$/i, '')
+      .replace(/\\s*[–—-]\\s*(?:from\\s*)?৳\\s*[\\d,]+(?:\\s*,?\\s*-\\s*\\d+%)?(?:\\s*[\\)）])?[.!]?$/i, '')
+      .replace(/\\s*(?:from\\s*)?৳\\s*[\\d,]+(?:\\s*,?\\s*-\\s*\\d+%)?[.!]?$/i, '')
+      .trim();
+    name = name.replace(/[–—:;,\\-]+$/g, '').trim();
+    if (name.length < 3) return null;
+    if (/\\b(free|shipping|delivery|total|discount|save|orders?|stock|available|sorry|unavailable)\\b/i.test(name)) return null;
+    return name;
+  };
+  let removed = 0;
+  const kept = lines.filter((l) => {
+    const name = productLineName(l);
+    if (!name) return true;
+    if (productMatchesCards(name, cards)) return true;
+    removed++;
+    return false;
+  });
+  if (!removed) return s;
+  let result = kept.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+  if (/:\\s*$/.test(result)) result = result.replace(/:\\s*$/, '.');
+  return result;
+}
+function filterMismatchedAddSuggestions(list, cards) {
+  if (!Array.isArray(list) || !list.length || !Array.isArray(cards) || !cards.length) return list;
+  return list.filter((sg) => {
+    const m = String(sg).match(/^add\\s+(?:the\\s+)?(.+?)\\s+to\\s+(?:the\\s+|my\\s+)?(?:cart|bag|order)\\b/i);
+    if (!m) return true;
+    const nm = String(m[1]).trim();
+    if (/^(this|that|it|them|these|those|one|ones|the item|the product|item|product)$/i.test(nm)) return true;
+    return productMatchesCards(nm, cards);
+  });
+}
 const base = ($env.STORE_BASE_URL || 'https://stg-admin.perfectobd.com').replace(/\\/+$/, '');
 function textOf(r) {
   if (typeof r === 'string') return r;
@@ -1393,6 +1447,8 @@ if (doGrid && !wantsComparison && !wantsRoutine && ids.length) {
       const gridTotal = cards.reduce((s, c) => s + c.price, 0);
       replyTxt = guardTotal(replyTxt, gridTotal);
       if (cards.length >= 2) replyTxt = stripRedundantProductLines(replyTxt);
+      if (cards.length >= 2) replyTxt = stripMismatchedProductLines(replyTxt, cards);
+      suggestions = filterMismatchedAddSuggestions(suggestions, cards);
     }
   } catch {}
 }

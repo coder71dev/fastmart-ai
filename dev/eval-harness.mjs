@@ -328,7 +328,10 @@ battery.push(['cart-add: numeric-looking user id does not break the tool schema'
   const rows = await storeCart(numericUser);
   const line = rows.find((r) => Number(r.product_id) === 483);
   if (!line) return { ok: false, detail: `no line for numeric user: ${JSON.stringify(rows)} | ${(json.reply || '').slice(0, 120)}` };
-  return { ok: true, detail: `numeric user ${numericUser} added ${line.name} (${line.variation})` };
+  const view = await postChat({ message: 'show me my cart', conversation_id: conv, user_id: numericUser });
+  const ct = cartOf(view.json);
+  if (!ct || !(ct.total > 0)) return { ok: false, detail: `numeric cart view failed: ${(view.json?.reply || '').slice(0, 120)}` };
+  return { ok: true, detail: `numeric user ${numericUser} added ${line.name} (${line.variation}); cart view total ${ct.total}` };
 }]);
 
 // ---- human-in-the-loop (variant-picker / approval) -------------------------
@@ -426,6 +429,23 @@ battery.push(['multi-product reply does not re-list names/prices already on the 
     return boldSpans.length === 1 && !/\b(shade|step|morning|night|variant)\b/i.test(rest);
   });
   return { ok: redundantLines.length === 0, detail: redundantLines.length ? JSON.stringify(redundantLines) : `clean prose, ${cards.length} cards carry the details` };
+}]);
+
+battery.push(['category recommendations name only products that are on the cards', 'product', true, async () => {
+  const { json } = await postChat({ message: 'Show me products in the "Skin" category', profile: KNOWN_SKIN });
+  const cards = cardsOf(json);
+  if (!cards.length) return { ok: false, detail: 'no product-grid block' };
+  const cardNames = cards.map((c) => String(c.name || '').toLowerCase());
+  const wordsOf = (s) => String(s).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !/^\d/.test(w) && !['the', 'and', 'for', 'with', 'of', 'was', 'from'].includes(w));
+  const mismatched = (json?.reply ?? '').split('\n').map((l) => l.trim()).filter((l) => {
+    if (!/^[-*•●‣·]\s*/.test(l) || !/৳\s*[\d,]/.test(l)) return false;
+    const stripped = l.replace(/^[-*•●‣·]\s*/, '');
+    if (/\b(free|shipping|delivery|total|discount|save|orders?|stock|available|sorry|unavailable)\b/i.test(stripped)) return false;
+    const words = wordsOf(stripped);
+    if (!words.length) return false;
+    return !cardNames.some((cn) => words.filter((w) => cn.includes(w)).length / words.length >= 0.6);
+  });
+  return { ok: mismatched.length === 0, detail: mismatched.length ? JSON.stringify(mismatched) : `reply names match ${cards.length} cards` };
 }]);
 
 // ---- catalog (semantic search + dynamic custom fields) ----------------------

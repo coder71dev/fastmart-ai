@@ -1562,7 +1562,7 @@ return [{ json: { chatInput: q } }];`,
         name: 'cart-summary',
         description: P.TOOL.cartSummary,
         method: 'GET',
-        url: `=${P.STORE}/api/v3/cart-summary/{{ $fromAI('user_id', 'the guest cart user_id (from [guest cart user: tmp-...])', 'string') }}`,
+        url: `=${P.STORE}/api/v3/cart-summary/{{ $fromAI('user_id', 'the cart user_id (exact id from [guest cart user: ...])', 'string') }}`,
         // Verified live 2026-10-22: raw reply also has calculable_sub_total,
         // grand_total_value, coupon_code, coupon_applied, shipping_discount{} -
         // the tool's own description promises exactly "subtotal, shipping,
@@ -1623,11 +1623,36 @@ try {
     return !!(o && typeof o === 'object' && (o.result === true || o.result === 'true'));
   });
   const removeAttemptedButFailed = removeCalls.length > 0 && !removeSucceeded;
-  const claimsRemoval = /\\bremov|\\bempt|খালি|ফাঁকা|বাদ\\s*দেওয়া|রিমুভ|সরান/i.test(text);
+  let taskTxt = '';
+  try { taskTxt = String($('Turn Guard').first().json.chatInput || ''); } catch (e) {}
+  const removeAsk = /\\b(remov|delete|clear|drop|take\\s*out|empty\\s+(?:the|my|this)?\\s*(?:cart|bag|items?))\\b|রিমুভ|মুছে|বাদ\\s*দে|সরিয়ে|সরান|খালি\\s*কর|ফাঁকা\\s*কর/i.test(taskTxt);
+  const removalAction = /\\b(remov(?:ed|ing)|delet(?:ed|ing)|clear(?:ed|ing)|emptied|emptying)\\b|রিমুভ\\s*কর|মুছে\\s*(?:দে|দিয়েছি|দিচ্ছি)|বাদ\\s*(?:দে|দিয়েছি|দেওয়া\\s*হয়ে)|সরিয়ে\\s*(?:দে|দিয়েছি)|সরান\\s*(?:হয়ে|কর)/i.test(text);
+  const claimsRemoval = removalAction || (removeAsk && /\\bempt|খালি|ফাঁকা|বাদ\\s*দেওয়া|রিমুভ|সরান/i.test(text));
+  const cleanId = (v) => String(v == null ? '' : v).replace(/^["'\\s]+|["'\\s]+$/g, '');
+  const idM = taskTxt.match(/\\[(?:guest\\s+)?cart user:\\s*([^\\]]+)\\]/i);
+  const wantId = idM ? cleanId(idM[1]) : '';
+  const stateCalls = steps.filter((s) => {
+    const t = String((s && s.action && s.action.tool) || '');
+    return t === 'read_cart' || t === 'cart-summary';
+  });
+  const readIds = stateCalls.map((s) => {
+    const ti = (s && s.action && s.action.toolInput) || {};
+    const raw = (typeof ti === 'string') ? ti : (ti.input ?? ti.query ?? ti.user_id ?? '');
+    return cleanId(raw);
+  }).filter(Boolean);
+  const idBad = readIds.some((v) => (wantId ? v !== wantId : true));
+  const addAsk = /\\b(add|buy|purchase|put)\\b|যোগ|অ্যাড|কিন/i.test(taskTxt);
+  const noReadClaim = !addAsk && !stateCalls.length && /\\b(empty|items?|total|cart|remov|checkout)\\b|৳|খালি|ফাঁকা|কার্ট/i.test(text);
+  const fakeIdMarker = /^\\s*\\[guest cart user:/i.test(text);
   if (claimsRemoval && removeCalls.length === 0) {
     text = 'Sorry, I could not confirm that removal just now — could you ask me to remove it one more time?';
   } else if (removeAttemptedButFailed) {
     text = 'I tried to remove that item but the store did not confirm it worked — could you try again in a moment?';
+  } else if (fakeIdMarker || idBad || noReadClaim) {
+    const bn = /[\\u0980-\\u09FF]/.test(taskTxt) || /reply in Bengali/i.test(taskTxt);
+    text = bn
+      ? 'আমি এই মুহূর্তে আপনার কার্ট পড়তে পারছি না — একটু পরে আবার চেষ্টা করুন।'
+      : 'I could not read your cart right now — please try again in a moment.';
   }
 } catch (e) {}
 return [{ json: { text } }];`,
