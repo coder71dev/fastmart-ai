@@ -361,8 +361,7 @@ try { storedCustomer = $('Load Customer').first().json || {}; } catch (e) { stor
 const submittedAllergyYes = !!(submittedAnswers && Object.keys(submittedAnswers).some((k) => /allerg/i.test(k) && /^(yes|true|ha|hae|হ্যাঁ)/i.test(String(submittedAnswers[k] ?? '').trim())));
 const saysHasAllergy = !saysNoAllergyText(msgRaw) && /(?:\\b(?:i\\s+(?:have|had|am)|i'?m|we\\s+have|amar|amr|ami|has|have)\\b[^.!?\\n]{0,20}\\ballerg\\w*)|(?:\\ballerg(?:ic|y)\\b[^.!?\\n]{0,12}\\b(?:ache|hoy|hoye|ase|আছে)\\b)|(?:(?:এলার্জি|অ্যালার্জি)[^।\\n]{0,10}(?:আছে))/i.test(msgRaw);
 const allergyYesNow = submittedAllergyYes || saysHasAllergy;
-const storedAllergyNo = /^(no|na|nai|nei|না|নেই|false)$/i.test(String(storedCustomer.allergy ?? '').trim())
-  || saysNoAllergyText(String(storedCustomer.last_question ?? ''));
+const storedAllergyNo = /^(no|na|nai|nei|না|নেই|false)$/i.test(String(storedCustomer.allergy ?? '').trim());
 const messageClearsAllergy = saysNoAllergyText(msgRaw);
 if (allergyYesNow) {
   const keys = Object.keys(effProfile).filter((k) => /allerg/i.test(k));
